@@ -2,6 +2,7 @@
 
 This directory contains an asset-free **runtime component proof** and a
 [combined installable synthetic APK](app/README.md), not an Android game port.
+The [NDK kernel worker proof](kernel_threads/README.md) separately exercises the real thread/wait/signal/join APIs.
 The component probe compiles the existing `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
 IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
@@ -78,7 +79,7 @@ and has 16 KiB-aligned ELF load segments. No device was selected or accessed.
 |---|---|
 | Runtime host | `runtime/CMakeLists.txt` rejects non-Windows builds and links `psapi`; Windows headers/APIs occur throughout the runtime. This target isolates one portable source, not a port of `nxrt`. |
 | Guest memory | `runtime/src/mem/memory.cpp` uses `VirtualAlloc`, section views and aliases. An Android mapping implementation must preserve identity-mapped guest pointers, alias coherence and permissions, including devices with 16 KiB pages. |
-| Threads and diagnostics | `runtime/src/kernel/thread.cpp` uses `CreateThread`; synchronization, scheduling, crash capture and profiling need host replacements and lifecycle handling. |
+| Threads and diagnostics | A pthread worker and shared kernel wait-queue backend now has an isolated NDK proof. Main-thread adoption, console scheduling, crash capture/profiling and full runtime lifecycle remain unported; see `kernel_threads/README.md`. |
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |

@@ -3,11 +3,10 @@
 // WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables), WaitForAddress/SignalToAddress, WaitSynchronization and
 // CancelSynchronization. The recompiled SDK's nn::os mutexes and condition variables sit on these.
 // Logic ported from SuperMarioWonderRecomp runtime/src/kernel.cpp (MIT, Copyright (c) 2026 BelmanteGu; see THIRD_PARTY_NOTICES.md),
-// reworked: one SRWLOCK kernel lock, a condition variable per thread, waiters woken in priority order, a pending
+// reworked: one host kernel lock, a condition variable per thread, waiters woken in priority order, a pending
 // CancelSynchronization is remembered until the next wait.
-#include <windows.h>
-
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -23,7 +22,7 @@
 namespace nxrt::kernel {
 namespace detail {
 
-SRWLOCK g_k = SRWLOCK_INIT;
+HostLock g_k;
 
 namespace {
 std::vector<KThread*> g_sync_waiters;    // in WaitSynchronization: woken by any change of waitable state
@@ -32,8 +31,8 @@ std::vector<KThread*> g_cv_waiters;      // waiting on a process-wide key
 std::vector<KThread*> g_addr_waiters;    // WaitForAddress
 
 struct Guard {
-    Guard() { AcquireSRWLockExclusive(&g_k); }
-    ~Guard() { ReleaseSRWLockExclusive(&g_k); }
+    Guard() { g_k.lock(); }
+    ~Guard() { g_k.unlock(); }
 };
 
 void remove_from(std::vector<KThread*>& v, KThread* t) { v.erase(std::remove(v.begin(), v.end(), t), v.end()); }
@@ -76,43 +75,63 @@ void unlock_mutex(uint64_t addr) {
 
 // Monotonic nanoseconds from the registered console's tick frequency, split so the multiplication cannot overflow.
 int64_t now_ns() {
+#ifdef _WIN32
     const uint64_t t = system_tick();
     const uint64_t hz = tick_hz();
     return static_cast<int64_t>((t / hz) * 1000000000ull + (t % hz) * 1000000000ull / hz);
+#else
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 
 // set_blocked_hook: the host thread that runs a hook while it is blocked in a kernel wait, and the hook.
-std::atomic<DWORD> g_blocked_tid{0};
+std::atomic<uint32_t> g_blocked_tid{0};
 std::atomic<void (*)()> g_blocked_fn{nullptr};
+
+bool wait_cv(KThread& t, uint32_t ms) {
+#ifdef _WIN32
+    return SleepConditionVariableSRW(thread_cv(t), &g_k.native, ms, 0) != 0;
+#else
+    std::unique_lock<std::mutex> lock(g_k.native, std::adopt_lock);
+    bool woke = true;
+    if (ms == UINT32_MAX)
+        t.host_cv.wait(lock);
+    else
+        woke = t.host_cv.wait_for(lock, std::chrono::milliseconds(ms)) != std::cv_status::timeout;
+    lock.release();   // the caller continues owning the kernel lock
+    return woke;
+#endif
+}
 
 }  // namespace
 
 // One sleep on t's condition variable (g_k held, released while sleeping). On the thread set_blocked_hook names it sleeps 10 ms at most and,
 // when that runs out, calls the hook with g_k released. Every caller loops and re-checks its condition, so a wake that comes while the hook
 // runs is not lost.
-void sleep_locked(KThread& t, DWORD ms) {
+void sleep_locked(KThread& t, uint32_t ms) {
     void (*fn)() = g_blocked_fn.load(std::memory_order_acquire);
-    if (fn && GetCurrentThreadId() == g_blocked_tid.load(std::memory_order_relaxed)) {
-        if (!SleepConditionVariableSRW(thread_cv(t), &g_k, std::min<DWORD>(ms, 10), 0)) {
-            ReleaseSRWLockExclusive(&g_k);
+    if (fn && host_thread_id() == g_blocked_tid.load(std::memory_order_relaxed)) {
+        if (!wait_cv(t, std::min<uint32_t>(ms, 10))) {
+            g_k.unlock();
             fn();
-            AcquireSRWLockExclusive(&g_k);
+            g_k.lock();
         }
         return;
     }
-    SleepConditionVariableSRW(thread_cv(t), &g_k, ms, 0);
+    wait_cv(t, ms);
 }
 
 // Waits (g_k held, released while sleeping) until t.wake or the timeout; false on timeout.
 bool block_on_wake(KThread& t, int64_t timeout_ns) {
     const int64_t until = timeout_ns < 0 ? 0 : now_ns() + timeout_ns;
     while (!t.wake) {
-        DWORD ms = INFINITE;
+        uint32_t ms = UINT32_MAX;
         if (timeout_ns >= 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return false;
             int64_t m = (rem + 999999) / 1000000;
-            ms = static_cast<DWORD>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
+            ms = static_cast<uint32_t>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
         }
         sleep_locked(t, ms);
     }
@@ -122,13 +141,13 @@ bool block_on_wake(KThread& t, int64_t timeout_ns) {
 void wake_thread(KThread& t, uint32_t result) {
     t.wake = true;
     t.wait_result = result;
-    WakeConditionVariable(thread_cv(t));
+    wake_cv(t);
 }
 
 void thread_mark_exited(KThread& t) {
     Guard g;
     t.exited = true;
-    for (KThread* w : g_sync_waiters) WakeConditionVariable(thread_cv(*w));
+    for (KThread* w : g_sync_waiters) wake_cv(*w);
 }
 
 void sync_reset() {
@@ -145,8 +164,8 @@ using namespace detail;
 
 std::string sync_wait_report() {
     // Called from the watchdog thread while the process may be frozen: never block on the kernel lock.
-    if (!TryAcquireSRWLockExclusive(&g_k)) return "kernel sync report: the kernel lock is held (a thread is inside a sync call)\n";
-    struct Release { ~Release() { ReleaseSRWLockExclusive(&g_k); } } release;
+    if (!g_k.try_lock()) return "kernel sync report: the kernel lock is held (a thread is inside a sync call)\n";
+    struct Release { ~Release() { g_k.unlock(); } } release;
     std::string out = "kernel sync waiters:\n";
     char b[256];
     auto list = [&](const char* kind, const std::vector<KThread*>& v, uint64_t KThread::*field) {
@@ -343,12 +362,12 @@ uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t ti
             return kOk;
         }
         if (timeout_ns == 0) return kTimedOut;
-        DWORD ms = INFINITE;
+        uint32_t ms = UINT32_MAX;
         if (timeout_ns > 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return kTimedOut;
             int64_t m = (rem + 999999) / 1000000;
-            ms = static_cast<DWORD>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
+            ms = static_cast<uint32_t>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
         }
         sleep_locked(me, ms);
     }
@@ -357,7 +376,7 @@ uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t ti
 namespace detail {
 void (*blocked_hook_here())() {
     void (*fn)() = g_blocked_fn.load(std::memory_order_acquire);
-    return fn && GetCurrentThreadId() == g_blocked_tid.load(std::memory_order_relaxed) ? fn : nullptr;
+    return fn && host_thread_id() == g_blocked_tid.load(std::memory_order_relaxed) ? fn : nullptr;
 }
 }  // namespace detail
 
@@ -371,13 +390,13 @@ uint32_t cancel_synchronization(uint32_t thread_handle) {
     if (!t) return kInvalidHandle;
     Guard g;
     t->cancel_sync = true;
-    if (std::find(g_sync_waiters.begin(), g_sync_waiters.end(), t.get()) != g_sync_waiters.end()) WakeConditionVariable(thread_cv(*t));
+    if (std::find(g_sync_waiters.begin(), g_sync_waiters.end(), t.get()) != g_sync_waiters.end()) wake_cv(*t);
     return kOk;
 }
 
 void notify_waitable_changed() {
     Guard g;
-    for (KThread* t : g_sync_waiters) WakeConditionVariable(thread_cv(*t));
+    for (KThread* t : g_sync_waiters) wake_cv(*t);
 }
 
 // ---- gauges (include/nxrt/gauge.h): wait-queue lengths ----
@@ -391,9 +410,9 @@ struct GaugeHook {
 
 // Length of one wait queue under the kernel lock. The sampler never waits for the kernel lock: -1 while a thread holds it.
 int64_t queue_len(const std::vector<KThread*>& v) {
-    if (!TryAcquireSRWLockExclusive(&g_k)) return -1;
+    if (!g_k.try_lock()) return -1;
     const int64_t n = static_cast<int64_t>(v.size());
-    ReleaseSRWLockExclusive(&g_k);
+    g_k.unlock();
     return n;
 }
 
