@@ -1,11 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lifted_ipc.h"
 #include "nxrt/memory.h"
+#include "nxrt/module.h"
+#include "guest_image.h"
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <sys/mman.h>
 
 int main() {
     std::string report;
+    std::string error;
+    if (nxrt::module_load_nso_memory(guest_image, sizeof guest_image - 1, {"truncated"}, &error)) {
+        std::fprintf(stderr, "truncated NSO unexpectedly loaded\n");
+        return 1;
+    }
+    std::vector<unsigned char> corrupt(guest_image, guest_image + sizeof guest_image);
+    uint32_t compressed_text;
+    std::memcpy(&compressed_text, corrupt.data() + 0x10, sizeof compressed_text);
+    corrupt[compressed_text] = corrupt[compressed_text + 1] = corrupt[compressed_text + 2] = 0;
+    if (nxrt::module_load_nso_memory(corrupt.data(), corrupt.size(), {"corrupt-lz4"}, &error)) {
+        std::fprintf(stderr, "corrupt LZ4 NSO unexpectedly loaded\n");
+        return 1;
+    }
     for (int i = 0; i < 2; ++i) {
         const bool ok = run_lifted_ipc(report);
         std::fprintf(ok ? stdout : stderr, "%s\n", report.c_str());

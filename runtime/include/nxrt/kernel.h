@@ -100,7 +100,7 @@ struct KThread : KObject {
     int prio = 44;                      // HOS priority 0 (highest) .. 63; applications use 28..59 (nn::os 0..31 = prio - 28)
     int ideal_core = 0;                 // console core 0..2 the thread prefers (-1 none)
     uint64_t core_mask = 1;             // console cores the thread may run on (bit n = core n)
-    void* host_handle = nullptr;        // owned Win32 handle or private POSIX worker state
+    void* host_handle = nullptr;        // owned Win32 handle or private POSIX owned/borrowed thread state
     uint32_t host_tid = 0;
     bool started = false, cancel_sync = false;
     std::atomic<bool> exited{false};    // written under the kernel lock (thread_mark_exited), read under the thread-list lock and elsewhere
@@ -118,7 +118,7 @@ struct KThread : KObject {
     std::condition_variable host_cv;
 #endif
     std::weak_ptr<KThread> self;
-    ~KThread() override;                // closes host_handle
+    ~KThread() override;                // releases native handle/state; never terminates a borrowed caller
     ObjType type() const override { return ObjType::Thread; }
     bool signaled() const override { return exited; }
 };
@@ -138,14 +138,16 @@ uint32_t thread_create(const ThreadParams& p);
 uint32_t thread_start(uint32_t handle);                    // result code
 [[noreturn]] void thread_exit();                           // svcExitThread for the calling guest thread
 // Turns the calling host thread into the main guest thread (stack allocated in the kernel region). Returns its handle.
-// Not yet supported by the POSIX component backend: logs an error and returns 0.
+// POSIX borrows the caller (no pthread creation/join/detach) and rejects an already active guest or invalid stack size.
+// Release on that same caller before teardown. Its native thread remains alive; TLS retains ownership even if the handle closes.
 uint32_t main_thread_adopt(uint64_t stack_size, const char* name = "main");
 void main_thread_release();                                // the adopted main thread is done: unregisters it from diag and marks it exited
 KThread* current_thread();                                 // nullptr on a host thread that is not a guest thread
 ::Ctx* current_ctx();                                      // current_thread()->ctx or nullptr
 std::vector<std::shared_ptr<KThread>> threads();           // every thread ever created and not yet destroyed
 bool thread_join(uint32_t handle, uint32_t timeout_ms);    // host-side wait for the thread to finish (tests, shutdown)
-// POSIX: timeout bounds guest work; final pthread_join drains native TLS cleanup without a deadline (Bionic has no timed join).
+// POSIX owned worker: timeout bounds guest work; pthread_join drains native TLS cleanup without a deadline.
+// Adopted caller: waits only for guest release, never joins its app-owned host thread.
 void kernel_reset();                                       // tests: join/forget threads, clear handles, sync state (no thread may run guest code)
 uint64_t thread_count_running();                           // started and not yet exited
 bool thread_set_priority(KThread& t, int hos_prio);       // POSIX: false (console scheduling is not implemented)

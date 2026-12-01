@@ -12,6 +12,7 @@ target_compile_options(nxrt_posix_memory PRIVATE -Wall -Wextra -Werror)
 
 add_library(nxrt_android_core STATIC
   "${runtime}/src/loader/module.cpp"
+  "${runtime}/src/loader/nso.cpp"
   "${runtime}/src/core/dispatch.cpp"
   "${runtime}/src/core/nxmodule.cpp"
   "${runtime}/src/core/abi_glue.cpp"

@@ -48,7 +48,17 @@ void wait_and_join(uint32_t handle) {
     require(k::thread_join(handle, 5000) && k::thread_join(handle, 0), "native join and repeated join");
 }
 
+struct NativeTlsJoinProbe {
+    uint32_t handle = 0;
+    ~NativeTlsJoinProbe() {
+        require(!k::current_ctx() && !k::thread_join(handle, 0),
+                "native worker TLS teardown must reject self-join after guest context is cleared");
+    }
+};
+
 void cancellation_guest(Ctx* c) {
+    thread_local NativeTlsJoinProbe cleanup;
+    cleanup.handle = k::current_thread()->handle;
     auto& work = *reinterpret_cast<Work*>(uintptr_t(c->x[0]));
     work.result = k::wait_synchronization(nullptr, 0, -1, nullptr);
     work.output = k::wait_synchronization(nullptr, 0, 0, nullptr);
@@ -90,9 +100,54 @@ int main() {
     require(work.output == 42 && work.result == k::kOk && thread->exited, "lifted worker known result after wait/signal");
     require(!k::thread_set_priority(*thread, 30) && !k::thread_set_core_mask(*thread, 0, 1),
             "unsupported scheduling must not claim success");
-    require(k::main_thread_adopt(4096, "unsupported") == 0, "unsupported main adoption rejected");
     k::kernel_reset();
     require(k::handle_count() == 0 && k::threads().empty(), "quiescent reset clears state");
+
+    require(!k::main_thread_adopt(0) && !k::main_thread_adopt(1), "invalid adoption stack rejected");
+    const uint32_t caller_tid = k::detail::host_thread_id();
+    const auto adopted = k::main_thread_adopt(0x10000, "adopted-test");
+    auto adopted_thread = k::handle_as<k::KThread>(adopted);
+    require(adopted_thread && adopted_thread->host_tid == caller_tid &&
+            k::current_ctx() == &adopted_thread->ctx && nxrt::diag_thread_ctx() == k::current_ctx() &&
+            k::handle_get(k::kPseudoCurrentThread) == adopted_thread &&
+            adopted_thread->ctx.tpidr == adopted_thread->tp_block &&
+            adopted_thread->ctx.tpidrro == adopted_thread->tls &&
+            *reinterpret_cast<const uint32_t*>(adopted_thread->tp_block + 16) == 0x12345678,
+            "adoption uses the original caller, real TLS template, context, handle and diagnostics");
+    const auto handles_before = k::handle_count();
+    require(!k::main_thread_adopt(0x10000) && k::handle_count() == handles_before,
+            "nested adoption cannot replace current ownership");
+    require(!k::thread_join(adopted, 0), "an active adopted caller cannot wait for itself");
+    bool premature_join = true;
+    std::thread stranger([&] {
+        k::main_thread_release();
+        premature_join = k::thread_join(adopted, 0);
+    });
+    stranger.join();
+    require(!premature_join, "foreign poll join must not succeed before adopted guest release");
+    k::kernel_reset();
+    require(k::current_ctx() == &adopted_thread->ctx && !adopted_thread->exited &&
+            k::handle_count() == handles_before, "wrong-caller release/reset cannot discard active ownership");
+    k::main_thread_release();
+    require(!k::current_ctx() && !nxrt::diag_thread_ctx() && nxrt::diag_threads().empty() &&
+            adopted_thread->exited && k::thread_join(adopted, 0),
+            "same-thread release clears context and signals completion without joining the caller");
+    adopted_thread.reset();
+    k::kernel_reset();
+
+    uint32_t abandoned_handle = 0;
+    std::thread abandoned([&] {
+        abandoned_handle = k::main_thread_adopt(0x10000, "closed-adopted");
+        require(abandoned_handle != 0, "adopt app-owned native thread");
+        k::handle_close(abandoned_handle);
+        require(k::handle_get(k::kPseudoCurrentThread) != nullptr,
+                "adopted caller retains itself after its guest handle closes");
+        // Deliberate misuse: native TLS teardown must log and release the abandoned guest.
+    });
+    abandoned.join();
+    require(nxrt::diag_threads().empty() && k::thread_count_running() == 0,
+            "native-thread teardown cannot leave an abandoned adopted context");
+    k::kernel_reset();
 
     Work closed;
     const auto closed_handle = create(0x30000, closed);

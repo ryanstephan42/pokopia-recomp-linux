@@ -21,19 +21,13 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (getActionBar() != null) getActionBar().hide();
-        String report = runProof();
-        if (report.startsWith("PASS:")) {
-            Log.i("PokopiaSynthetic", report);
-        } else {
-            Log.e("PokopiaSynthetic", report);
-        }
         TextView output = new TextView(this);
         output.setTextColor(Color.BLACK);
         output.setBackgroundColor(Color.WHITE);
         output.setTextSize(18);
         if (Build.VERSION.SDK_INT >= 29) output.setForceDarkAllowed(false);
         output.setPadding(24, 48, 24, 24);
-        output.setText(report);
+        output.setText("Running synthetic NSO bootstrap on an app-owned background thread...");
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
         if (Build.VERSION.SDK_INT >= 29) scroll.setForceDarkAllowed(false);
@@ -53,5 +47,17 @@ public final class MainActivity extends Activity {
         setContentView(scroll, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         scroll.requestApplyInsets();
+        new Thread(() -> {
+            Log.i("PokopiaSynthetic", "Starting native proof off the UI thread");
+            String report = runProof();
+            if (report.startsWith("PASS:")) {
+                Log.i("PokopiaSynthetic", report);
+            } else {
+                Log.e("PokopiaSynthetic", report);
+            }
+            runOnUiThread(() -> {
+                if (!isDestroyed()) output.setText(report);
+            });
+        }, "PokopiaGuestMain").start();
     }
 }

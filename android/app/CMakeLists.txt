@@ -15,17 +15,21 @@ set(guest "${CMAKE_CURRENT_BINARY_DIR}/ipc_guest.elf")
 add_custom_command(
   OUTPUT "${guest}"
   COMMAND "${NX_GUEST_CLANG}" --target=aarch64-none-elf -nostdlib -fuse-ld=lld
-          -Wl,--image-base=0x7100000000 -Wl,-Ttext=0x7100010000 -Wl,-e,test_main -Wl,--build-id=none
+          "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/ipc_guest.ld" -Wl,--build-id=none
           "${CMAKE_CURRENT_SOURCE_DIR}/ipc_guest.S" -o "${guest}"
-  DEPENDS ipc_guest.S
+  DEPENDS ipc_guest.S ipc_guest.ld
   VERBATIM)
-nxrecomp_add_module(ipc_guest INPUT "${guest}" KIND static_elf NAME ipc SHARDS 1 JOBS 1)
+set(nso "${CMAKE_CURRENT_BINARY_DIR}/ipc_guest.nso")
+add_custom_command(OUTPUT "${nso}"
+  COMMAND "${NX_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/make_nso.py" "${guest}" "${nso}"
+  DEPENDS "${guest}" make_nso.py VERBATIM)
+nxrecomp_add_module(ipc_guest INPUT "${nso}" KIND nso NAME ipc INDEX 0 BASE 0x7100000000 SHARDS 1 JOBS 1)
 set_target_properties(ipc_guest PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(image "${CMAKE_CURRENT_BINARY_DIR}/guest_image.h")
 add_custom_command(OUTPUT "${image}"
-  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../core/embed_file.py" "${guest}" "${image}"
-  DEPENDS "${guest}" ../core/embed_file.py VERBATIM)
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../core/embed_file.py" "${nso}" "${image}"
+  DEPENDS "${nso}" ../core/embed_file.py VERBATIM)
 add_library(pokopia_lifted_core STATIC lifted_ipc.cpp "${image}")
 target_include_directories(pokopia_lifted_core PRIVATE ../../runtime/tests "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(pokopia_lifted_core PUBLIC ipc_guest nxrt_android_core)
@@ -34,6 +38,7 @@ target_compile_options(pokopia_lifted_core PRIVATE -Wall -Wextra -Werror)
 set_target_properties(pokopia_lifted_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(pokopia_lifted_probe probe_main.cpp)
+target_include_directories(pokopia_lifted_probe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(pokopia_lifted_probe PRIVATE pokopia_lifted_core)
 if(ANDROID)
   add_library(pokopia_lifted SHARED jni.cpp)

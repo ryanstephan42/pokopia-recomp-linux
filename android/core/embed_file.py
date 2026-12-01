@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Embed a build-generated synthetic ELF, never an externally supplied game image."""
+"""Embed a build-generated synthetic ELF/NSO, never an externally supplied game image."""
 from pathlib import Path
 import sys
 

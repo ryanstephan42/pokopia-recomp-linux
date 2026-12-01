@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lifted_ipc.h"
-#include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/hipc.h"
@@ -39,7 +38,9 @@ void ipc_and_wait(Ctx* c) {
         c->tpidr != thread->tp_block || c->tpidrro != thread->tls ||
         !mem::is_mapped(thread->tls, 0x1000) || !mem::is_mapped(thread->tp_block, 0x1000) ||
         *reinterpret_cast<const uint64_t*>(thread->tls + 0x1f0) != thread->tp_block)
-        nxrt::trap("synthetic core worker TLS/diagnostic registry mismatch", c->fn);
+        nxrt::trap("synthetic adopted main TLS/diagnostic registry mismatch", c->fn);
+    if (c->x[21] != thread->handle || k::handle_get(k::kPseudoCurrentThread).get() != thread)
+        nxrt::trap("synthetic NSO did not receive its real main-thread handle", c->x[21]);
     if (c->x[0] != mem::layout().heap_base || c->x[1] != 4 ||
         k::wait_for_address(gate_address(), 2, 0, 5000000000ll) != k::kOk)
         nxrt::trap("synthetic core bridge arguments or wait failed", c->x[0]);
@@ -64,7 +65,6 @@ bool run_lifted_ipc(std::string& report) {
     logging.path = "";
     logging.stderr_all = true;
     nxrt::log_init(logging);
-    nxrt::config_set("threads", "host_stack_mb", "2");
     char identity[512];
     char domain[256] = "unavailable";
     if (FILE* f = std::fopen("/proc/self/attr/current", "r")) {
@@ -78,7 +78,8 @@ bool run_lifted_ipc(std::string& report) {
     std::string memory_evidence;
     const auto finish = [&](bool ok, const std::string& text) {
         k::kernel_reset();
-        if (k::thread_count_running()) nxrt::trap("runtime core cleanup has a live worker", 0);
+        if (k::thread_count_running() || k::current_ctx() || nxrt::diag_thread_ctx())
+            nxrt::trap("runtime core cleanup still owns a guest context", 0);
         nxrt::modules_unload_all();
         nxrt::hle_clear();
         mem::shutdown();
@@ -95,8 +96,9 @@ bool run_lifted_ipc(std::string& report) {
     if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION)
         return finish(false, "generated-code ABI mismatch");
     std::string err;
-    auto* module = nxrt::module_load_memory(guest_image, sizeof guest_image, {"synthetic-core"}, &err);
-    if (!module) return finish(false, "production ELF loader: " + err);
+    auto* module = nxrt::module_load_nso_memory(guest_image, sizeof guest_image,
+                                               {"synthetic-core", mem::kMainBase}, &err);
+    if (!module) return finish(false, "production NSO decoder/loader: " + err);
     // POSIX exact mapping preserves EEXIST: a host-occupied default already forces the same relocation.
     errno = 0;
     if (!mem::reserve_fixed(mem::kHeapBase, kSize, "synthetic occupied old heap")) {
@@ -121,50 +123,54 @@ bool run_lifted_ipc(std::string& report) {
                   static_cast<unsigned long long>(selected.remote_base));
     memory_evidence = regions;
     NXLOG_I("synthetic", "%s", regions);
-    if (!mem::commit(selected.stack_base, kSize))
-        return finish(false, "real guest stack commitment failed");
-    mem::vm_set(selected.stack_base, kSize, mem::kMemStack, 3);
     nxrt::svc_init();
     nxrt::svc_reset_counters();
-    if (!nxrt::module_link_all() || !module->linked() || !module->tls().present() ||
+    if (!nxrt::module_link_all() || !module->linked() || module->tls().present() ||
         nxrt::module_register_nxmodule(module, &nxmod_ipc) != size_t(nxmod_ipc.nfns) ||
-        nxrt::nxmodule_by_name("ipc") != &nxmod_ipc)
-        return finish(false, "real module linking, TLS template or lifted registration failed");
+        nxrt::nxmodule_by_name("ipc") != &nxmod_ipc || !nxrt::fn_lookup(module->base()))
+        return finish(false, "real NSO linking, lifted registration or entry-zero discovery failed");
     const uint64_t slot = module->find_symbol("bridge_slot");
     const uint64_t bridge = nxrt::hle_register("synthetic:hipc-and-wait", ipc_and_wait);
     if (!slot || !bridge || nxrt::hle_stub_count())
         return finish(false, "synthetic bridge symbol/HLE registration failed");
     *reinterpret_cast<uint64_t*>(slot) = bridge;
-    k::ThreadParams params;
-    params.entry = module->entry();
-    params.arg = 0;
-    params.stack_top = selected.stack_base + kSize;
-    params.name = "synthetic-core";
-    const uint32_t handle = k::thread_create(params);
-    if (!handle || k::thread_start(handle) != k::kOk)
-        return finish(false, "real kernel worker creation/start failed");
+    const auto caller = std::this_thread::get_id();
+    const uint32_t handle = k::main_thread_adopt(kSize, "synthetic-main");
+    if (!handle) return finish(false, "real caller-thread adoption failed");
     auto thread = k::handle_as<k::KThread>(handle);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (k::sync_wait_report().find("WaitForAddress") == std::string::npos) {
-        if (thread->exited.load()) {
-            if (!k::thread_join(handle, 5000)) nxrt::trap("failed guest bootstrap did not join", handle);
-            char failure[160];
-            std::snprintf(failure, sizeof failure, "guest memory-SVC bootstrap failed at stage %llu: result=0x%llx",
-                          static_cast<unsigned long long>(thread->ctx.x[19]),
-                          static_cast<unsigned long long>(thread->ctx.x[0]));
-            thread.reset();
-            return finish(false, failure);
+    Ctx* ctx = k::current_ctx();
+    if (!thread || ctx != &thread->ctx || caller != std::this_thread::get_id())
+        nxrt::trap("main adoption replaced its host caller/context", handle);
+    ctx->x[0] = 0;
+    ctx->x[1] = handle;
+    ctx->x[30] = 0;
+    bool controller_ok = false;
+    std::thread controller([&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (k::sync_wait_report().find("WaitForAddress") == std::string::npos) {
+            if (thread->exited.load()) return;
+            if (std::chrono::steady_clock::now() >= deadline)
+                nxrt::trap("adopted guest did not enter the real address wait queue", module->base());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        if (std::chrono::steady_clock::now() >= deadline)
-            nxrt::trap("runtime core worker did not enter the real address wait queue", params.entry);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (k::signal_to_address(gate_address(), 1, 0, 1) != k::kOk)
+            nxrt::trap("runtime core address signal failed", gate_address());
+        int32_t index = -1;
+        controller_ok = k::wait_synchronization(&handle, 1, 5000000000ll, &index) == k::kOk &&
+                        index == 0 && k::thread_join(handle, 5000) && !k::current_ctx();
+        if (!controller_ok) nxrt::trap("adopted guest did not release its waitable/context", handle);
+    });
+    nxrt::dispatch_call(ctx, module->base());
+    k::main_thread_release();
+    controller.join();   // the app owns native joins; kernel join waits only for guest release
+    if (!controller_ok) {
+        char failure[160];
+        std::snprintf(failure, sizeof failure, "guest NSO bootstrap failed at stage %llu: result=0x%llx",
+                      static_cast<unsigned long long>(thread->ctx.x[19]),
+                      static_cast<unsigned long long>(thread->ctx.x[0]));
+        thread.reset();
+        return finish(false, failure);
     }
-    if (k::signal_to_address(gate_address(), 1, 0, 1) != k::kOk)
-        nxrt::trap("runtime core address signal failed", gate_address());
-    int32_t index = -1;
-    if (k::wait_synchronization(&handle, 1, 5000000000ll, &index) != k::kOk || index != 0 ||
-        !k::thread_join(handle, 5000))
-        nxrt::trap("runtime core worker failed to exit/join", handle);
     const uint64_t alias = mem::heap_alias(0, kSize);
     if (alias != selected.alias_base) {
         thread.reset();
@@ -172,7 +178,9 @@ bool run_lifted_ipc(std::string& report) {
     }
     const uint64_t expected_regions[] = {selected.heap_base, mem::kHeapMax, selected.alias_base, mem::kAliasSize,
         selected.stack_base, mem::kStackSize, selected.remote_base, mem::kRemoteSize, mem::kGuestVaEnd};
-    const bool correct = thread && thread->ctx.x[0] == 0x600d && thread->ctx.x[3] == 1 &&
+    const bool correct = thread->ctx.x[0] == 0x600d && thread->ctx.x[3] == 1 &&
+        thread->ctx.x[21] == handle && thread->exited && !k::current_ctx() &&
+        !nxrt::diag_thread_ctx() && caller == std::this_thread::get_id() && k::thread_join(handle, 0) &&
         *reinterpret_cast<const uint32_t*>(alias + 24) == 42 &&
         !std::memcmp(reinterpret_cast<const void*>(alias), nxrt_test::kHipcWords_tipc_request, 16) &&
         !std::memcmp(reinterpret_cast<const void*>(alias + 32), expected_regions, sizeof expected_regions) &&
@@ -182,13 +190,15 @@ bool run_lifted_ipc(std::string& report) {
         nxrt::svc_unknown_total() == 1 && nxrt::svc_call_count(0x2c) == 1 &&
         nxrt::hle_calls(bridge) == 1 && nxrt::diag_threads().empty();
     thread.reset();
-    if (!correct) return finish(false, "loaded lifted worker / TLS / shared alias / HIPC known-result mismatch");
+    if (!correct) return finish(false, "loaded NSO / adopted main / TLS / shared alias / HIPC known-result mismatch");
     memory_evidence += nxrt::svc_summary() + "\n";
     return finish(true, std::string("Android runtime-core synthetic boot\n") +
-        "real ELF loader -> NxModule registry -> kernel worker -> production dispatch\n"
+        "real LZ4 NSO decoder -> loader -> NxModule -> adopted caller -> dispatch\n"
+        "entry offset 0: x0=0, x1=real handle; same-thread release; host caller stays alive\n"
         "guest SVC SetHeapSize/GetInfo/QueryMemory; selected heap, bounds and errors checked\n"
-        "full 12 GiB sparse heap; 2 MiB active after grow/shrink; TLS result=42\n"
-        "real wait/signal/exit/join + diagnostic registry + HIPC parse\n"
+        "full 12 GiB sparse heap; 2 MiB active after grow/shrink; guest-initialized TLS=42\n"
+        "real wait/signal/release + borrowed-thread completion + diagnostics + HIPC\n"
         "TIPC set:sys; bridge calls=1; guest result=0x600d"
-        "\n\nNo game boot, OS IPC routing, graphics, audio or input. Other SVCs/EH remain unsupported.");
+        "\n\nSynthetic host-linked NSO only, not rtld/SDK relocation or game boot.\n"
+        "OS IPC, graphics/audio/input, other SVCs, scheduling and EH remain unsupported.");
 }

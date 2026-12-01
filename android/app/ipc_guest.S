@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Loaded at its real ELF address; memory bootstrap uses production guest_svc dispatch.
+// Assembled into a handcrafted NSO; memory bootstrap uses production guest_svc dispatch.
 .macro region_info type, offset
     mov x1, #\type
     mov x2, #0
@@ -34,6 +34,14 @@
 .Ldisjoint\@:
 .endm
 
+.section .text.boot,"ax",%progbits
+.global _start
+.type _start, %function
+_start:
+    b test_main
+.size _start, .-_start
+    .word 0 // build-generated MOD0 offset
+
 .text
 .global test_main
 .type test_main, %function
@@ -43,6 +51,8 @@ test_main:
     add x29, sp, #64
     mov x19, #1
     cbnz x0, fail
+    cbz x1, fail
+    mov x21, x1
     mov x1, #3
     svc #1
     mov w9, #0xca01
@@ -143,7 +153,8 @@ test_main:
     cbnz x0, fail
     cbnz x1, fail
     ldp x9, x10, [sp]
-    ldr x11, [x20, #64]
+    add x11, sp, #80
+    sub x11, x11, #0x10000
     cmp x9, x11
     b.ne fail
     cmp x10, #0x10000
@@ -230,6 +241,10 @@ test_main:
     mrs x9, tpidr_el0
     ldr w10, [x9, #16]
     ldr w11, [x9, #20]
+    cbnz w10, fail
+    cbnz w11, fail
+    mov w10, #40
+    str w10, [x9, #16]
     add w10, w10, w11
     add w10, w10, #2
     str w10, [x20, #24]
@@ -253,8 +268,8 @@ bridge_slot:
     .xword 0
 .size bridge_slot, 8
 
-.section .tdata,"awT",%progbits
-.balign 16
-    .word 40
-.section .tbss,"awT",%nobits
-    .zero 12
+.bss
+.global synthetic_bss_start, synthetic_bss_end
+synthetic_bss_start:
+    .zero 16
+synthetic_bss_end:

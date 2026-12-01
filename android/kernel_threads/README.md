@@ -17,6 +17,9 @@ Synthetic SVC adapter assertions verify current-context/diagnostic TLS, initiali
 The real loader reads this fixture's PT_TLS and the real function registry enters its lifted functions. A final case
 forces a segment-protection failure and requires linking to reject it without publishing linked state or a TLS template.
 Existing Windows tests and oracles are retained.
+Caller-adoption cases check original host identity, real TLS/context/diagnostics, pseudo-handle ownership, nested/invalid
+adoption refusal, wrong-caller release, reset refusal while active, same-thread release/repeated join, and closing an
+adopted handle before native TLS teardown. An abandoned adoption must log misuse and clear its registry/context.
 
 ## Build and run
 
@@ -53,12 +56,16 @@ The earlier pool-backed fixture's ASan/QEMU results are historical; they are not
   The APK uses production ABI glue/dispatch for its three memory-bootstrap SVCs and rejects other calls;
   these worker-test adapters do not extend that registered set.
   The common core uses real diagnostics metadata and gauges, not Windows crash/stack-capture or frame profiling.
-- `main_thread_adopt` logs an error and returns 0 on Linux/Android. Console affinity and priority changes log errors and
-  return false. Workers explicitly warn that they use default host scheduling. Priority ordering **within the existing
+- `main_thread_adopt` borrows the calling host thread, allocates its guest stack/TLS and retains current ownership even
+  if its guest handle closes. It creates no pthread and never joins/detaches the caller. Release must occur on that
+  same caller; wrong-caller release and nested adoption are rejected with diagnostics. The app's JNI caller is a
+  Java-owned background thread, not Android's UI thread. Console affinity and priority changes log errors and
+  return false. Workers/adoption warn that host scheduling is unchanged. Priority ordering **within the existing
   kernel wait queues** remains intact, but host CPU scheduling/boosting is not emulated.
 - The POSIX join timeout bounds guest dispatch work. After completion, native `pthread_join` must drain native TLS and
   destructor cleanup without a deadline: Bionic has no timed pthread join. Concurrent join callers can likewise wait for
   that native drain. Arbitrarily blocking host TLS destructors are therefore outside the timeout guarantee.
+  Adopted threads instead wait only for guest release. The app, not the kernel, owns native thread joins/lifetime.
 - `thread_exit` unregisters diagnostics, marks the kernel thread exited, releases its keepalive and calls `pthread_exit`.
   Glibc may use forced unwinding; Bionic has different native exit cleanup. Do not rely on Windows SEH/APCs, portable
   unwinding of arbitrary host RAII frames, or catching all exceptions around this exit. The lifted explicit-exit fixture
@@ -66,12 +73,13 @@ The earlier pool-backed fixture's ASan/QEMU results are historical; they are not
 - `cancel_synchronization` cancels a current/next `wait_synchronization`, **not** pthread execution or address/mutex waits.
   No asynchronous cancellation, thread suspension, APC injection or forced thread termination is introduced.
 - Reset requires a quiescent caller and no external host waiters. It joins threads by their objects, even when their guest
-  handles were closed; it refuses to clear kernel state if a worker fails to finish. Reset from an active guest worker is
+  handles were closed; it refuses to clear kernel state if a guest fails to finish/release. Reset from an active guest caller is
   rejected. Like the existing Windows code, created-but-unstarted threads are allowed to be forgotten.
-- Non-Windows waits use `steady_clock`, not the Windows deterministic virtual-tick tooling. Host stack size follows
-  `[threads] host_stack_mb`; the pre-existing unused `ThreadParams::host_stack_bytes` override is not added here.
+- Non-Windows waits use `steady_clock`, not the Windows deterministic virtual-tick tooling. Owned worker stack size follows
+  `[threads] host_stack_mb`; adoption preserves the caller's existing native stack. The pre-existing unused
+  `ThreadParams::host_stack_bytes` override is not added here.
 - The full `runtime/CMakeLists.txt` still deliberately rejects non-Windows targets. Use this isolated build seam;
-  Android main-thread/lifecycle integration, crash diagnostics, service dispatch and scheduling remain.
+  Complete Android lifecycle, crash diagnostics, service dispatch and scheduling remain.
 
 Windows OS operations stay on the original conditional paths, with only lock/CV calls routed through thin host wrappers.
 The configured Windows SDK cache was unavailable, so no Windows compile/run check was performed; Windows runtime

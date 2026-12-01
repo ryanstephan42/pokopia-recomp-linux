@@ -4,21 +4,29 @@ This asset-free debug APK runs a real `nxrecomp`-generated module from its Activ
 upstream HIPC decoder and the experimental `nxrt_android_core` target. It is not a game port, service-manager implementation or graphics demo. It needs no permissions,
 game data, keys, firmware, network access or external storage.
 
-The handwritten AArch64 guest enters with x0 = 0, acquires its heap through actual `svc #1` (SetHeapSize),
+The handwritten AArch64 guest enters at NSO offset zero with x0 = 0 and x1 = its real main-thread handle,
+acquires its heap through actual `svc #1` (SetHeapSize),
 and uses `svc #0x29` (GetInfo) and `svc #6` (QueryMemory) to validate selected regions and VM bounds.
-The host no longer creates/commits the heap or passes its pointer to the worker. The guest then builds the
+The host does not create/commit the heap or pass its pointer to the guest. The guest then builds the
 existing independent `tipc_request` fixture in guest-visible memory:
-type 17, two raw words, service name `set:sys`. The **production ELF loader** maps the built-in synthetic ELF at
-`0x7100000000`, protects its segments and reads its real PT_TLS template. The real NxModule registry registers its
-lifted functions; `thread_create` initializes TLS from that template and `thread_start` enters the real dispatcher.
-The guest saves its frame on the selected guest stack and calls a named synthetic HLE callback through production
+type 17, two raw words, service name `set:sys`. The **production NSO decoder** decompresses the built-in handwritten
+fixture's three LZ4 segments, reads MOD0/dynamic metadata and feeds the actual ELF loader at `0x7100000000`.
+The same generated NSO is lifted, embedded and loaded; no external image is a build input. The real NxModule registry
+registers its two lifted functions. `main_thread_adopt` borrows the calling app-owned Java background thread;
+it does not create a replacement pthread. The original caller enters the dispatcher with its actual context/handle.
+The guest saves its frame on the main stack allocated from the selected kernel region (the existing Windows contract)
+and calls a named synthetic HLE callback through production
 `call_indirect`/HLE dispatch. That callback checks the real diagnostic registry, blocks in `wait_for_address`, wakes
 via `signal_to_address`, and calls unchanged `nxrt::hipc::parse`. It is not an OS service implementation.
 
-The resumed **guest code** checks type/name, reads initialized/zero TLS fields to compute 42 and returns `0x600d`.
-The driver checks exit through `wait_synchronization`/native join, exact fixture bytes and result 42 through a coherent
-**memfd-backed shared heap alias**. Module/function registries, workers and memory mappings are cleaned up afterward.
-The host test repeats the boot in one process. No local function-table dispatcher, TLS pool, fake module template,
+The resumed **guest code** checks type/name, verifies zeroed TLS, initializes its own test field and computes 42 before
+returning `0x600d`. NSO does not supply an ELF PT_TLS template; SDK-owned TLS initialization is not implemented here.
+The separate kernel regression still covers real ELF PT_TLS initialization for owned workers.
+A host controller signals the actual address wait and observes `wait_synchronization` and borrowed-thread completion.
+The adopting caller releases its own context/diagnostics before joining that controller, then continues alive.
+The driver checks exact fixture bytes and result 42 through a coherent **memfd-backed shared heap alias**.
+Module/function registries, handles and memory mappings are cleaned up afterward.
+The host test rejects truncated/corrupt LZ4 NSOs, then repeats the boot in one process. No local dispatcher, TLS pool, fake module template,
 diagnostic registry or logger is used. The former synthetic SVC bridge is removed from this app.
 
 ## Build
@@ -65,7 +73,7 @@ used. Build scripts do not create emulators, access devices or install anything 
 
 ## Remaining boundaries
 
-The common core compiles actual memory, production SVC dispatch/memory bootstrap, ELF loader, NxModule registry, dispatch/ABI glue, kernel threads/wait queues,
+The common core compiles actual memory, production SVC dispatch/memory bootstrap, NSO/ELF loaders, NxModule registry, dispatch/ABI glue, kernel threads/wait queues,
 HIPC, configuration, logger, diagnostic thread registry and gauge registry. Windows retains its existing host behavior.
 Generic gauges are extracted from the Windows frame/soak sampler rather than replaced with no-op registrations.
 Segment-protection errors now propagate out of loader linking instead of publishing a usable module; the host regression
@@ -75,9 +83,13 @@ POSIX registers only SetHeapSize, QueryMemory and GetInfo. Other SVCs log/count 
 `kNotImplemented`, not success. GetInfo title-profile and CPU-accounting dependencies explicitly return
 `kNotImplemented`; Windows profiling/test-tool hooks are not ported. Unmodeled system-register accesses,
 unresolved HLE imports and guest traps still fail explicitly.
-No Windows SEH/APCs, guest EH/catch resume, main-thread adoption, console scheduling, native stack capture, frame/stall
+No Windows SEH/APCs, guest EH/catch resume, console scheduling, native stack capture, frame/stall
 profiler, service routing or full lifecycle are claimed. The fixture has no dynamic imports/relocations, constructors
-or unwind tables, so loading/linking a commercial NSO/SDK is not established by this static ELF.
+or unwind tables, so a commercial rtld's relocations, SDK imports and startup behavior are not established by this NSO.
+Adoption preserves the caller's native stack and scheduling; it does not enlarge a Java thread's stack. Guest release
+must occur on that same caller. Kernel join observes logical release only and never joins/detaches the borrowed host.
+Closing a guest handle cannot invalidate current context. An abandoned adoption logs an error and releases its
+logical ownership at native TLS teardown; that is misuse recovery, not an asynchronous cancellation mechanism.
 
 The current app owns full selected heap/alias/remote/stack/kernel capacities and uses a guest-created sparse memfd heap.
 This does not establish a phone's address-space/SELinux/seccomp compatibility, physical-memory budget, a real 16 KiB
@@ -194,3 +206,29 @@ Android 14/API 34 emulator, with 22 checked SVCs per boot, TLS 42 and guest resu
 using `libndk_translation.so` on x86-64, with 4096-byte app pages and `untrusted_app` domain, not native ARM64 hardware.
 The one unknown call per run is the intentional unsupported MapPhysicalMemory check, not an unexplained boot failure.
 **No native-phone validation after the layout redesign or memory-SVC integration.** Historical phone evidence is preserved separately.
+
+## Production NSO loader and adopted guest main (v0.7)
+
+The APK now builds, lifts and embeds the same handcrafted **NSO0**, with three LZ4-compressed segments, MOD0,
+dynamic symbols and a branch at module offset zero. The production NSO decoder feeds the production ELF loader;
+the generated NxModule registers two functions / 330 lifted instructions with no reported untranslated operations.
+The former APK static-ELF/PT_TLS/created-worker bootstrap is replaced, not retained as a second path.
+
+JNI runs on a Java-owned background thread. That exact caller is adopted, receives its kernel handle/TLS/context,
+enters with x0=0/x1=the handle and releases its own guest ownership on return. No replacement pthread is created by
+adoption. A separate host controller exercises the existing address wait/signal and logical thread-completion wait.
+The released caller stays alive to join that controller and return through JNI; the Activity renders the result on
+the UI thread and ignores callbacks for destroyed instances. This is a bounded proof lifecycle, not full game lifecycle.
+
+The final v0.7 APK passes two independent cold app-process starts and one same-process CLEAR_TOP Activity recreation
+in the isolated Android 14/API34 x86-64 emulator using `libndk_translation.so`. App-only logs confirm the adopted
+caller is not Android's UI/process-main thread. Every run retains all 22 memory-SVC checks, TLS42, shared heap/IPC
+checks and guest result `0x600d`. App pages are 4096 bytes in the `untrusted_app` SELinux domain. The host fixture
+also rejects truncated/corrupt-compressed NSOs and repeats initialization; kernel regressions cover ownership,
+release, closed handles, borrowed poll joins and native worker TLS cleanup. Windows code paths are unchanged but
+not built here. No physical device or private real-game input was accessed for this milestone.
+
+This NSO has **no dynamic imports/relocations or SDK initialization**. Guest code initializes its own synthetic TLS
+test field; there is no invented NSO PT_TLS template. It does not execute commercial rtld relocation/callbacks,
+SDK TLS startup, guest EH, OS IPC routing or additional SVCs. The separate real-game offline inventory/archive is
+not an input to this APK and must never be embedded or published.

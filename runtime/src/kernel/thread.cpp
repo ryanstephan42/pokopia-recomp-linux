@@ -42,13 +42,26 @@ struct PosixThread {
     pthread_t thread{};
     std::mutex mutex;
     std::condition_variable completed;
-    bool created = false, done = false, joined = false;
+    bool created = false, adopted = false, done = false, joined = false;
     ~PosixThread() {
         if (!created || joined) return;
         const int rc = pthread_equal(thread, pthread_self()) ? pthread_detach(thread) : pthread_join(thread, nullptr);
         if (rc) NXLOG_E("thread", "POSIX worker cleanup failed: %s", std::strerror(rc));
     }
 };
+// Guest release precedes native TLS destructors, which must still reject joining their own worker.
+thread_local PosixThread* t_native_worker = nullptr;
+
+struct AdoptedCleanup {
+    bool active = false;
+    ~AdoptedCleanup() {
+        if (active && t_self) {
+            NXLOG_E("thread", "adopted host thread exited without main_thread_release; releasing guest ownership");
+            main_thread_release();
+        }
+    }
+};
+thread_local AdoptedCleanup t_adopted_cleanup;
 
 bool join_posix(KThread& t, uint32_t timeout_ms) {
     PosixThread* host;
@@ -57,16 +70,17 @@ bool join_posix(KThread& t, uint32_t timeout_ms) {
         if (!t.started) return true;
         host = static_cast<PosixThread*>(t.host_handle);
     }
-    if (pthread_equal(host->thread, pthread_self())) {
-        NXLOG_E("thread", "a POSIX worker cannot join itself");
+    if (t_self == &t || t_native_worker == host) {
+        NXLOG_E("thread", "an active POSIX guest cannot join itself");
         return false;
     }
     std::unique_lock<std::mutex> lock(host->mutex);
+    if (host->joined || (host->adopted && host->done)) return true;
     if (timeout_ms == UINT32_MAX)
         host->completed.wait(lock, [&] { return host->done; });
     else if (!host->completed.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return host->done; }))
         return false;
-    if (!host->joined) {
+    if (!host->adopted && !host->joined) {
         // Bionic has no pthread_timedjoin_np. The deadline bounds guest work;
         // final native TLS/destructor cleanup must still be drained.
         const int rc = pthread_join(host->thread, nullptr);
@@ -102,6 +116,9 @@ void finish_current(KThread& t) {
     detail::thread_mark_exited(t);
 #ifndef _WIN32
     auto& host = *static_cast<PosixThread*>(t.host_handle);
+    t_self = nullptr;
+    if (host.adopted) t_adopted_cleanup.active = false;
+    log_set_thread_name(nullptr);
     {
         std::lock_guard<std::mutex> lock(host.mutex);
         host.done = true;
@@ -124,6 +141,7 @@ void* host_thread_main(void* param) {
     // pthread_create may run us before it returns. Wait for the creator to publish
     // the native handle before any guest work or cleanup can observe it.
     { std::lock_guard<std::mutex> ready(static_cast<PosixThread*>(t->host_handle)->mutex); }
+    t_native_worker = static_cast<PosixThread*>(t->host_handle);
 #endif
     t_self = t;
     t->host_tid = detail::host_thread_id();
@@ -310,15 +328,50 @@ uint32_t main_thread_adopt(uint64_t stack_size, const char* name) {
     NXLOG_I("thread", "host thread %lu is now the guest main thread (stack 0x%llx..0x%llx)", GetCurrentThreadId(), (unsigned long long)stack, (unsigned long long)p.stack_top);
     return h;
 #else
-    (void)stack_size;
-    (void)name;
-    NXLOG_E("thread", "main_thread_adopt is not implemented by the POSIX component backend");
-    return 0;
+    if (t_self || t_keepalive) {
+        NXLOG_E("thread", "main_thread_adopt requires a host caller with no active guest context");
+        return 0;
+    }
+    if (!stack_size || stack_size % mem::kPage || stack_size > mem::kKernelSize) {
+        NXLOG_E("thread", "main_thread_adopt requires a nonzero page-aligned stack within the kernel region");
+        return 0;
+    }
+    ThreadParams p;
+    p.name = name ? name : "main";
+    const uint64_t stack = mem::alloc_kernel(stack_size, mem::kAllocGranularity);
+    if (!stack) return 0;
+    mem::vm_set(stack, stack_size, mem::kMemStack, 3);
+    p.stack_top = stack + stack_size;
+    const uint32_t h = thread_create(p);
+    if (!h) return 0;
+    auto t = handle_as<KThread>(h);
+    auto host = std::make_unique<PosixThread>();
+    host->thread = pthread_self();
+    host->adopted = true;
+    t->host_handle = host.release();
+    t->host_tid = detail::host_thread_id();
+    { std::lock_guard<detail::HostLock> lock(detail::g_k); t->started = true; }
+    t_keepalive = t;
+    t_adopted_cleanup.active = true;   // constructed after the keepalive; destroyed before it
+    t_self = t.get();
+    log_set_thread_name(t->name.c_str());
+    diag_register_thread(t->name.c_str(), &t->ctx, t->id);
+    NXLOG_W("thread", "adopted caller %u as guest main; host scheduling/affinity unchanged", t->host_tid);
+    return h;
 #endif
 }
 
 void main_thread_release() {
+#ifdef _WIN32
     if (KThread* t = t_self) finish_current(*t);
+#else
+    if (!t_self || !static_cast<PosixThread*>(t_self->host_handle)->adopted) {
+        NXLOG_E("thread", "main_thread_release requires the adopting host caller");
+        return;
+    }
+    auto owner = std::move(t_keepalive);
+    finish_current(*owner);
+#endif
 }
 
 std::vector<std::shared_ptr<KThread>> threads() {

@@ -94,6 +94,13 @@ Only those three handlers are registered on POSIX; other groups remain Windows-o
 there. The generated synthetic guest requests its heap and queries selected regions through this real ABI path;
 this is not a full Horizon service or game-boot port.
 
+The same core includes the production LZ4 NSO decoder and POSIX `main_thread_adopt`: it registers the actual calling
+host thread, guest stack/TLS, handle and diagnostics without creating a replacement pthread. Release on that same
+caller clears current context and signals logical completion, but leaves its native thread alive. Borrowed-thread join
+never joins/detaches the app-owned native thread. Native TLS teardown logs/releases an abandoned adoption.
+The asset-free APK invokes JNI on a Java background thread so Android's UI remains independent. It enters a handcrafted
+NSO at offset zero with x0=0/x1=the real handle; this is not a commercial rtld/SDK relocation or full startup proof.
+
 ## Configuration
 
 Settings come from an ini file (`nxrt.ini` in the working directory, or the path in `NXRT_INI`) and from environment variables. An environment variable wins over the ini value, and the ini value wins over the default. Every key and variable is listed in docs/CONFIG.md.

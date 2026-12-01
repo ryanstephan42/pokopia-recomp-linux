@@ -162,13 +162,16 @@ on a 16 KiB phone. These are host-memory milestones, not game compatibility.
 ## Remaining boundaries
 
 `core/CMakeLists.txt` now consolidates the implemented subset as `nxrt_android_core` and `nxrt_posix_memory`.
-The [existing synthetic APK](app/README.md) uses real ELF loading, module/function registration, kernel workers,
+The [existing synthetic APK](app/README.md) uses real compressed NSO/ELF loading, module/function registration, caller-thread adoption,
 diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias in an actual Android app process.
-Its v0.6 guest now obtains that heap through the production SetHeapSize SVC and checks GetInfo/QueryMemory
+Its guest obtains that heap through the production SetHeapSize SVC and checks GetInfo/QueryMemory
 through production dispatch. Only these three SVCs are registered on POSIX; other calls return explicit unsupported
 results. The host no longer supplies a heap pointer or directly creates the guest heap.
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
+V0.7 starts a handcrafted NSO at offset zero with x0=0/x1=the real adopted handle on a Java-owned background thread.
+Same-thread release clears context/diagnostics without terminating that caller; the UI is not blocked by JNI work.
+This fixture is still host-linked and does not implement a commercial rtld's dynamic relocation/SDK startup.
 
 The historical v0.4 native physical-phone check was **blocked**, despite the earlier emulator result. On SM-S947U / Android 17,
 v0.3 found the default stack colliding with Scudo. V0.4's full mandatory fixed-window preflight finds the
@@ -189,12 +192,12 @@ owned-capacity transitions, the full sparse heap's small committed footprint and
 |---|---|
 | Runtime host | `runtime/CMakeLists.txt` still rejects non-Windows builds. `android/core` is an explicit portable production subset, not the full runtime, loader/OS startup or game boot. |
 | Guest memory | Experimental `memory_posix.cpp` now implements the API with exact mappings and coherent aliases. Real Android policy/address-space compatibility and independent 4 KiB pages on 16 KiB hosts remain blockers; Windows write-watch is not ported. |
-| Threads and diagnostics | Pthread workers, shared kernel queues, real TLS, logger/config, diagnostic metadata and generic gauges run in the app core. Main adoption, console scheduling, crash capture/profiling and full lifecycle remain unported. |
+| Threads and diagnostics | Owned pthread workers and borrowed caller adoption, kernel queues, TLS and diagnostic metadata run in the app core. Borrowed-thread join waits for logical release only. Console scheduling, crash capture/profiling and full lifecycle remain unported. |
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |
 | Packaging | The existing Activity/JNI APK now boots the synthetic runtime core, but has no game-data import, full runtime lifecycle or game packaging. |
-| Generator | The app loads a handwritten static ELF/PT_TLS and registers its actual lifted module through production dispatch. Commercial NSO/SDK imports, relocations and guest EH remain unverified. |
+| Generator | The app loads/lifts the same handcrafted LZ4 NSO/MOD0 and registers its generated module through production dispatch. Commercial NSO/SDK imports, relocations and guest EH remain unverified. |
 
 Milestones remain separate: toolchain cross-build; Android app boot; graphics
 initialization; real saved-world gameplay. None follows merely from a HIPC
