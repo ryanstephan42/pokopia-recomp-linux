@@ -1,6 +1,7 @@
 # NDK kernel worker and synchronization backend
 
-This asset-free component builds the **actual** runtime `thread.cpp`, `handles.cpp` and `kernel_sync.cpp`.
+This asset-free regression fixture links the shared experimental `nxrt_android_core`, including the **actual**
+memory backend, ELF loader, function dispatcher, diagnostic registry, `thread.cpp`, `handles.cpp` and `kernel_sync.cpp`.
 Linux/Android use pthread workers, mutexes and condition variables; Windows retains CreateThread, SRW locks and
 Windows condition variables. The guest wait-queue algorithms, result codes, handle ownership, CPU context and TLS
 initialization are shared. This is not a standalone `std::thread` demonstration or a full runtime port.
@@ -12,7 +13,9 @@ thread waitable by returning. The driver uses `wait_synchronization` and `thread
 Other focused cases check poll/repeated join, closing a guest handle while a worker is alive, reset/reaping of that
 closed-handle worker, monotonic timeout, a blocked hook that signals without holding the kernel lock, pending and blocked
 `cancel_synchronization`, and a second lifted entry whose `thread_exit` must not return to its next instruction.
-Dispatcher assertions verify current-context/diagnostic TLS, initialized static TLS, zero TLS BSS and the TPIDR link.
+Synthetic SVC adapter assertions verify current-context/diagnostic TLS, initialized static TLS, zero TLS BSS and the TPIDR link.
+The real loader reads this fixture's PT_TLS and the real function registry enters its lifted functions. A final case
+forces a segment-protection failure and requires linking to reject it without publishing linked state or a TLS template.
 Existing Windows tests and oracles are retained.
 
 ## Build and run
@@ -39,16 +42,16 @@ For CPU/syscall emulation only, configure another Android directory with the sam
 timeout 30 qemu-aarch64-static -cpu cortex-a53 <static-build>/pokopia_kernel_threads
 ```
 
-Verified with host Clang 23 and NDK r28b/API26: host CTest and a focused AddressSanitizer/leak check pass, Android ARM64 executable links, and the static
-NDK/Bionic executable passes under QEMU including explicit thread exit and cancellation. This is **not Android OS,
-app, device or gameplay execution**. No device or APK is involved.
+The migrated host CTest passes with Clang 23. The same common runtime core also builds with NDK r28b/API26 and runs
+inside the [synthetic APK](../app/README.md) on an isolated Android 14 emulator. This kernel fixture itself is not an APK.
+The earlier pool-backed fixture's ASan/QEMU results are historical; they are not claimed for this changed memory layout.
 
 ## Deliberate boundaries
 
-- The fixture supplies a bounded bump pool for kernel TLS, a fixed synthetic module TLS template, a generated-module
-  dispatcher, diagnostic-context TLS and stderr logging. Optional gauge registration is disabled in this test shell.
-  These seams are explicitly test-only; the production memory mapper, module loader, Windows diagnostics and dispatcher
-  are not ported or substituted in the actual runtime. No guest-memory source is changed by this work.
+- The former bump pool, fixed module template, local dispatcher, diagnostic-context TLS and logging/gauge stand-ins
+  are removed. Only the two synthetic SVC adapters and a native cancellation test entry remain test-only.
+  The APK uses production ABI glue and rejects unsupported SVCs; these adapters do not claim a POSIX SVC implementation.
+  The common core uses real diagnostics metadata and gauges, not Windows crash/stack-capture or frame profiling.
 - `main_thread_adopt` logs an error and returns 0 on Linux/Android. Console affinity and priority changes log errors and
   return false. Workers explicitly warn that they use default host scheduling. Priority ordering **within the existing
   kernel wait queues** remains intact, but host CPU scheduling/boosting is not emulated.
@@ -67,7 +70,7 @@ app, device or gameplay execution**. No device or APK is involved.
 - Non-Windows waits use `steady_clock`, not the Windows deterministic virtual-tick tooling. Host stack size follows
   `[threads] host_stack_mb`; the pre-existing unused `ThreadParams::host_stack_bytes` override is not added here.
 - The full `runtime/CMakeLists.txt` still deliberately rejects non-Windows targets. Use this isolated build seam;
-  Android main-thread/lifecycle integration, real memory mapping, diagnostics, service dispatch and scheduling remain.
+  Android main-thread/lifecycle integration, crash diagnostics, service dispatch and scheduling remain.
 
 Windows OS operations stay on the original conditional paths, with only lock/CV calls routed through thin host wrappers.
 The configured Windows SDK cache was unavailable, so no Windows compile/run check was performed; Windows runtime

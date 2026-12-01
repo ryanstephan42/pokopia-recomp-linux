@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nxrt/diag.h"
+#include "nxrt/config.h"
+#include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
+#include "nxrt/log.h"
+#include "nxrt/memory.h"
+#include "nxrt/module.h"
 #include "host_sync.h"
+#include "guest_image.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
 
 namespace k = nxrt::kernel;
+extern "C" const NxModule nxmod_threads;
 using Clock = std::chrono::steady_clock;
 struct Work { uint32_t gate = 0, output = 0, result = ~0u; };
 
@@ -58,6 +65,17 @@ void signal_hook() {
 }
 
 int main() {
+    nxrt::LogOptions logging;
+    logging.path = "";
+    nxrt::log_init(logging);
+    nxrt::config_set("threads", "host_stack_mb", "2");
+    require(nxrt::mem::init(), "real memory initialization");
+    std::string err;
+    auto* module = nxrt::module_load_memory(guest_image, sizeof guest_image, {"thread-fixture"}, &err);
+    require(module && nxrt::module_link_all(), err.c_str());
+    require(nxrt::module_register_nxmodule(module, &nxmod_threads) == size_t(nxmod_threads.nfns),
+            "real loaded module function registration");
+    nxrt::fn_register(0x40000, cancellation_guest);
     require(k::current_ctx() == nullptr, "host test driver must not masquerade as a guest");
     Work work;
     const auto handle = create(0x30000, work);
@@ -119,5 +137,13 @@ int main() {
     k::handle_close(exiting);
     k::kernel_reset();
     require(k::thread_count_running() == 0 && k::handle_count() == 0, "exit/join cleanup");
-    std::puts("PASS: real kernel lifted worker, TLS/context, wait/signal/join, timeout, blocked hook, cancellation and explicit exit");
+    nxrt::modules_unload_all();
+    module = nxrt::module_load_memory(guest_image, sizeof guest_image, {"protection-failure"}, &err);
+    require(module && nxrt::mem::release_fixed(module->base()), "force a real segment-protection failure");
+    require(!nxrt::module_link_all() && !module->linked() && !nxrt::module_tls_template().present(),
+            "protection failure must not publish linked state or a usable TLS template");
+    nxrt::modules_unload_all();
+    nxrt::mem::shutdown();
+    require(nxrt::diag_threads().empty() && !nxrt::mem::initialised(), "real memory/diagnostic teardown");
+    std::puts("PASS: real memory/ELF/dispatch/diagnostics and kernel lifted worker, TLS/context, wait/signal/join, timeout, blocked hook, cancellation and explicit exit");
 }

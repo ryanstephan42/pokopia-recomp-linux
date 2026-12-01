@@ -16,6 +16,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--ndk", type=Path, required=True)
+    parser.add_argument("--lifter-python", type=Path, default=Path(sys.executable),
+                        help="Python environment containing the nxrecomp requirements")
     parser.add_argument("--build-dir", type=Path, default=Path(__file__).resolve().parent.parent / "build" / "apk")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
@@ -27,7 +29,7 @@ def main():
     run("cmake", "-S", source, "-B", native, "-G", "Ninja",
         f"-DCMAKE_TOOLCHAIN_FILE={args.ndk.resolve()}/build/cmake/android.toolchain.cmake",
         "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26", "-DANDROID_STL=c++_static",
-        "-DCMAKE_BUILD_TYPE=Debug", f"-DNX_PYTHON={sys.executable}")
+        "-DCMAKE_BUILD_TYPE=Debug", f"-DNX_PYTHON={args.lifter_python.absolute()}")
     run("cmake", "--build", native, "--target", "pokopia_lifted", "-j", "2")
     classes = build / "classes"
     dex = build / "dex"

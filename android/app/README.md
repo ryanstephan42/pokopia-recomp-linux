@@ -1,15 +1,22 @@
-# Installable synthetic Android CPU + IPC proof
+# Installable synthetic Android runtime-core proof
 
 This asset-free debug APK runs a real `nxrecomp`-generated module from its Activity, through JNI, against the unchanged
-upstream HIPC decoder. It is not a game port, service-manager implementation or graphics demo. It needs no permissions,
+upstream HIPC decoder and the experimental `nxrt_android_core` target. It is not a game port, service-manager implementation or graphics demo. It needs no permissions,
 game data, keys, firmware, network access or external storage.
 
 The handwritten AArch64 guest builds the existing independent `tipc_request` fixture in guest-visible memory:
-type 17, two raw words, service name `set:sys`. A deliberately synthetic `svc #0x7f` bridge calls
-`nxrt::hipc::parse`, returns decoded fields in the guest registers, and resumes the generated guest function.
-The **guest code** checks type/name and returns `0x600d`; the host additionally checks one bridge call and exact bytes
-against `runtime/tests/data/hipc_vectors.h`. This is HIPC marshalling, not a call to a running Horizon `set:sys` service.
-Unexpected instructions or bridge calls fail loudly instead of returning placeholder success.
+type 17, two raw words, service name `set:sys`. The **production ELF loader** maps the built-in synthetic ELF at
+`0x7100000000`, protects its segments and reads its real PT_TLS template. The real NxModule registry registers its
+lifted functions; `thread_create` initializes TLS from that template and `thread_start` enters the real dispatcher.
+The guest saves its frame on the fixed guest stack and calls a named synthetic HLE callback through production
+`call_indirect`/HLE dispatch. That callback checks the real diagnostic registry, blocks in `wait_for_address`, wakes
+via `signal_to_address`, and calls unchanged `nxrt::hipc::parse`. It is not an OS service implementation.
+
+The resumed **guest code** checks type/name, reads initialized/zero TLS fields to compute 42 and returns `0x600d`.
+The driver checks exit through `wait_synchronization`/native join, exact fixture bytes and result 42 through a coherent
+**memfd-backed shared heap alias**. Module/function registries, workers and memory mappings are cleaned up afterward.
+The host test repeats the boot in one process. No local function-table dispatcher, TLS pool, fake module template,
+diagnostic registry or logger is used. The former synthetic SVC bridge is removed from this app.
 
 ## Build
 
@@ -19,7 +26,8 @@ the worktree-local venv used by the generator portability check:
 
 ```sh
 recomp/build/portable-venv/bin/python android/app/build_apk.py \
-  --sdk /path/to/Android/Sdk --ndk /path/to/Android/Sdk/ndk/28.1.13356709
+  --sdk /path/to/Android/Sdk --ndk /path/to/Android/Sdk/ndk/28.1.13356709 \
+  --lifter-python "$PWD/recomp/build/portable-venv/bin/python"
 ```
 
 The script uses SDK tools directly, without Gradle or dependency downloads. All output, including a locally generated
@@ -40,16 +48,36 @@ ctest --test-dir android/build/lifted-host --output-on-failure
 
 ## Verified boundary
 
-On 2026-12-01, the host test passed and the ARM64 NDK executable also passed QEMU user-mode execution with a Cortex-A53
-CPU model. The signed **ARM64-only APK** then installed and launched successfully in a newly isolated Android 14/API 34
+On 2026-12-01, the integrated host check and migrated kernel regression cases passed. The signed **ARM64-only APK**
+installed and launched successfully in a newly isolated Android 14/API 34
 Google APIs **x86-64 system emulator**, using its existing `libndk_translation.so` ARM64 native bridge. Activity logs and
-visible text both reported the decoded `set:sys` result and guest `0x600d` success. This is Android OS/app execution
+visible text both reported real module/stack/TLS mappings, memfd/shared aliases, wait/signal/join, TLS result 42 and guest
+`0x600d`. Native app identity was UID 10192 in the `untrusted_app` SELinux domain with 4 KiB pages.
+This is Android OS/app execution
 through ARM translation, **not native ARM64 hardware or a physical-device test**.
 
 The check used the existing SDK system image, a new worktree-local AVD and app data, a private ADB server/explicit
 emulator serial, software graphics and no snapshots. No physical device, existing AVD, PC game setup or GPU process was
 used. Build scripts do not create emulators, access devices or install anything automatically.
 
-No full-game startup, saved-world gameplay, native ARM64 device execution, GPU rendering, audio, input, service routing,
-guest-address-space mapping or production lifecycle support is established. This combined installable proof is the
-stopping point, not a claim that Pokopia runs on Android.
+## Remaining boundaries
+
+The common core compiles actual memory, ELF loader, NxModule registry, dispatch/ABI glue, kernel threads/wait queues,
+HIPC, configuration, logger, diagnostic thread registry and gauge registry. Windows retains its existing host behavior.
+Generic gauges are extracted from the Windows frame/soak sampler rather than replaced with no-op registrations.
+Segment-protection errors now propagate out of loader linking instead of publishing a usable module; the host regression
+forces an actual protection failure to cover this path.
+
+POSIX SVC dispatch, unmodeled system-register accesses, unresolved HLE imports and guest traps fail explicitly.
+No Windows SEH/APCs, guest EH/catch resume, main-thread adoption, console scheduling, native stack capture, frame/stall
+profiler, service routing or full lifecycle are claimed. The fixture has no dynamic imports/relocations, constructors
+or unwind tables, so loading/linking a commercial NSO/SDK is not established by this static ELF.
+
+The fixed module/stack/kernel addresses and a 64 KiB memfd heap/alias were exercised under this emulator's app policies.
+This does not establish a phone's address-space/SELinux/seccomp compatibility, physical-memory budget, a real 16 KiB
+host, executable-memory policy elsewhere or a multi-gigabyte game heap. Independent 4 KiB changes on 16 KiB hosts
+still explicitly fail. ELF/APK 16 KiB alignment is not 16 KiB guest-memory compatibility.
+
+No full-game startup, saved-world gameplay, native ARM64 hardware, GPU rendering, audio or input is established.
+The full runtime CMake remains Windows-only; `android/core` is the explicit experimental subset. The prior pool-backed
+fixture's ASan result is not claimed for this real fixed-address layout. Stop at this runtime-core app boot milestone.

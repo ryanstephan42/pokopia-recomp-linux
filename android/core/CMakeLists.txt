@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+if(WIN32)
+  message(FATAL_ERROR "The experimental Android runtime core requires Linux/Android")
+endif()
+find_package(Threads REQUIRED)
+set(runtime "${CMAKE_CURRENT_LIST_DIR}/../../runtime")
+add_library(nxrt_posix_memory STATIC "${runtime}/src/mem/memory_posix.cpp")
+target_include_directories(nxrt_posix_memory PUBLIC "${runtime}/include")
+target_compile_features(nxrt_posix_memory PUBLIC cxx_std_20)
+set_target_properties(nxrt_posix_memory PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+target_compile_options(nxrt_posix_memory PRIVATE -Wall -Wextra -Werror)
+
+add_library(nxrt_android_core STATIC
+  "${runtime}/src/loader/module.cpp"
+  "${runtime}/src/core/dispatch.cpp"
+  "${runtime}/src/core/nxmodule.cpp"
+  "${runtime}/src/core/abi_glue.cpp"
+  "${runtime}/src/diag/config.cpp"
+  "${runtime}/src/diag/log.cpp"
+  "${runtime}/src/diag/registry.cpp"
+  "${runtime}/src/diag/gauge_registry.cpp"
+  "${runtime}/src/kernel/thread.cpp"
+  "${runtime}/src/kernel/handles.cpp"
+  "${runtime}/src/kernel/kernel_sync.cpp"
+  "${runtime}/src/ipc/hipc.cpp")
+target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)
+target_include_directories(nxrt_android_core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../recomp/include")
+target_compile_features(nxrt_android_core PUBLIC cxx_std_20)
+target_compile_options(nxrt_android_core PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nxrt_android_core PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)

@@ -24,3 +24,9 @@ exit_guest:
     str w1, [x0, #4]
     ret
 .size exit_guest, .-exit_guest
+
+.section .tdata,"awT",%progbits
+.balign 16
+    .word 0x12345678
+.section .tbss,"awT",%nobits
+    .zero 12

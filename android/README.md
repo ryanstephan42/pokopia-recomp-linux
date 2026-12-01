@@ -150,16 +150,22 @@ on a 16 KiB phone. These are host-memory milestones, not game compatibility.
 
 ## Remaining boundaries
 
+`core/CMakeLists.txt` now consolidates the implemented subset as `nxrt_android_core` and `nxrt_posix_memory`.
+The [existing synthetic APK](app/README.md) uses real ELF loading, module/function registration, kernel workers,
+diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias in an actual Android app process.
+The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
+dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
+
 | Area | Source evidence and required work |
 |---|---|
-| Runtime host | `runtime/CMakeLists.txt` rejects non-Windows builds and links `psapi`; Windows headers/APIs occur throughout the runtime. This target isolates one portable source, not a port of `nxrt`. |
+| Runtime host | `runtime/CMakeLists.txt` still rejects non-Windows builds. `android/core` is an explicit portable production subset, not the full runtime, loader/OS startup or game boot. |
 | Guest memory | Experimental `memory_posix.cpp` now implements the API with exact mappings and coherent aliases. Real Android policy/address-space compatibility and independent 4 KiB pages on 16 KiB hosts remain blockers; Windows write-watch is not ported. |
-| Threads and diagnostics | A pthread worker and shared kernel wait-queue backend now has an isolated NDK proof. Main-thread adoption, console scheduling, crash capture/profiling and full runtime lifecycle remain unported; see `kernel_threads/README.md`. |
+| Threads and diagnostics | Pthread workers, shared kernel queues, real TLS, logger/config, diagnostic metadata and generic gauges run in the app core. Main adoption, console scheduling, crash capture/profiling and full lifecycle remain unported. |
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |
-| Packaging | The separate synthetic app now has an Activity, JNI bridge and signed debug APK, but no game-data import, full runtime lifecycle or game packaging. This component executable itself is not an app. |
-| Generator | The separate synthetic app consumes a lifted fixture and invokes this upstream codec. This component probe alone does not consume generated modules; neither proves that lifted game code works on ARM64. |
+| Packaging | The existing Activity/JNI APK now boots the synthetic runtime core, but has no game-data import, full runtime lifecycle or game packaging. |
+| Generator | The app loads a handwritten static ELF/PT_TLS and registers its actual lifted module through production dispatch. Commercial NSO/SDK imports, relocations and guest EH remain unverified. |
 
 Milestones remain separate: toolchain cross-build; Android app boot; graphics
 initialization; real saved-world gameplay. None follows merely from a HIPC

@@ -3,7 +3,11 @@
 // SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, logging stub for unknown imports).
 #include "nxrt/dispatch.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -278,9 +282,13 @@ void host_callback_restore(uint32_t flags) { t_host_cb_flags = flags; }
 void trap(const char* what, uint64_t addr) {
     NXLOG_E("guest", "GUEST TRAP: %s (0x%llx)", what, static_cast<unsigned long long>(addr));
     log_flush();
+#ifdef _WIN32
     RaiseException(0xE0000001, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     TerminateProcess(GetCurrentProcess(), 2);
     for (;;) {}
+#else
+    std::abort();
+#endif
 }
 
 void dispatch_call(::Ctx* c, uint64_t addr) {
@@ -320,6 +328,7 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
             for (int i = 0; i < 4; i++) targs[i] = reg(c, i);
         }
         if (t.fn) {
+#ifdef _WIN32
             if (ft::on()) {
                 const uint64_t t0 = ft::now_ns();
                 t.fn(c);
@@ -332,15 +341,23 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
             } else {
                 t.fn(c);
             }
+#else
+            t.fn(c);   // The experimental core excludes the Windows frame/stall profiler.
+#endif
         } else {
             // No handler: the console would fault on an unresolved import. A silent 0 is a fake answer, so say so (every
             // call up to 20, then every 1000th) and return 0.
             uint64_t n = t.calls.load(std::memory_order_relaxed);
+#ifdef _WIN32
             if (n <= 20 || n % 1000 == 0)
                 NXLOG_W("hle", "UNIMPLEMENTED import %s called (call #%llu, lr=0x%llx, x0=0x%llx x1=0x%llx): returning 0",
                         t.name.c_str(), static_cast<unsigned long long>(n), static_cast<unsigned long long>(lr(c)),
                         static_cast<unsigned long long>(reg(c, 0)), static_cast<unsigned long long>(reg(c, 1)));
             reg(c, 0) = 0;
+#else
+            NXLOG_E("hle", "UNIMPLEMENTED import %s called (call #%llu)", t.name.c_str(), static_cast<unsigned long long>(n));
+            trap("unimplemented HLE import in POSIX runtime core", addr);
+#endif
         }
         if (traced && tseq <= tr.limit)
             NXLOG_I("hle-trace", "#%lld %s(x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx) lr=0x%llx -> 0x%llx", static_cast<long long>(tseq), t.name.c_str(),

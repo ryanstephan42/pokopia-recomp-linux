@@ -1,44 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lifted_ipc.h"
+#include "nxrt/config.h"
+#include "nxrt/diag.h"
+#include "nxrt/dispatch.h"
 #include "nxrt/hipc.h"
+#include "nxrt/kernel.h"
+#include "nxrt/log.h"
+#include "nxrt/memory.h"
+#include "nxrt/module.h"
+#include "nxrt/nxmodule.h"
 #include "data/hipc_vectors.h"
-#include <nxrecomp/ctx.h>
+#include "guest_image.h"
 #include <bit>
+#include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
 
 extern "C" const NxModule nxmod_ipc;
 extern "C" const uint32_t nxmod_ipc_abi;
 static_assert(sizeof(void*) == 8 && std::endian::native == std::endian::little);
+namespace {
+namespace k = nxrt::kernel;
+namespace mem = nxrt::mem;
+constexpr uint64_t kSize = 0x10000;
+constexpr uint64_t kGate = mem::kHeapBase + 16;
+std::mutex g_run;
 
-extern "C" void guest_trap(const char* what, uint64_t addr) {
-    std::fprintf(stderr, "synthetic IPC trap: %s at %llx\n", what, (unsigned long long)addr);
-    std::abort();
-}
-extern "C" void guest_unimpl(uint64_t pc, uint32_t insn, const char* what) {
-    std::fprintf(stderr, "untranslated synthetic instruction %08x: ", insn);
-    guest_trap(what, pc);
-}
-extern "C" void call_indirect(Ctx* c, uint64_t addr) {
-    for (int i = 0; i < nxmod_ipc.nfns; ++i) {
-        if (nxmod_ipc.fns[i].addr == addr) {
-            nxmod_ipc.fns[i].fn(c);
-            return;
-        }
-    }
-    guest_trap("unresolved synthetic function", addr);
-}
-extern "C" void guest_svc(Ctx* c, uint32_t number) {
+void ipc_and_wait(Ctx* c) {
+    auto* thread = k::current_thread();
+    const auto records = nxrt::diag_threads();
+    if (!thread || k::current_ctx() != c || nxrt::diag_thread_ctx() != c ||
+        records.size() != 1 || records[0].ctx != c || records[0].guest_tid != thread->id ||
+        c->tpidr != thread->tp_block || c->tpidrro != thread->tls ||
+        !mem::is_mapped(thread->tls, 0x1000) || !mem::is_mapped(thread->tp_block, 0x1000) ||
+        *reinterpret_cast<const uint64_t*>(thread->tls + 0x1f0) != thread->tp_block)
+        nxrt::trap("synthetic core worker TLS/diagnostic registry mismatch", c->fn);
+    if (c->x[0] != mem::kHeapBase || c->x[1] != 4 ||
+        k::wait_for_address(kGate, 2, 0, 5000000000ll) != k::kOk)
+        nxrt::trap("synthetic core bridge arguments or wait failed", c->x[0]);
     ++c->x[3];
-    if (number != 0x7f || c->x[0] != c->x[20] || c->x[1] != 4) {
-        guest_trap("invalid synthetic HIPC bridge request", number);
-    }
     nxrt::hipc::Message decoded;
     std::string err;
     const auto* words = reinterpret_cast<const uint32_t*>(uintptr_t(c->x[0]));
     if (!nxrt::hipc::parse(words, 4, decoded, &err) || decoded.raw.size() != 8) {
-        std::fprintf(stderr, "upstream HIPC parse failed: %s\n", err.c_str());
+        NXLOG_E("synthetic", "HIPC parse failed: %s", err.c_str());
         c->x[0] = 1;
         return;
     }
@@ -46,23 +54,90 @@ extern "C" void guest_svc(Ctx* c, uint32_t number) {
     c->x[1] = decoded.type;
     std::memcpy(&c->x[2], decoded.raw.data(), 8);
 }
+}
 
 bool run_lifted_ipc(std::string& report) {
-    if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION) {
-        report = "FAIL: generated-code ABI mismatch";
-        return false;
+    std::lock_guard lock(g_run);
+    nxrt::LogOptions logging;
+    logging.path = "";
+    logging.stderr_all = true;
+    nxrt::log_init(logging);
+    nxrt::config_set("threads", "host_stack_mb", "2");
+    const auto finish = [&](bool ok, const std::string& text) {
+        k::kernel_reset();
+        if (k::thread_count_running()) nxrt::trap("runtime core cleanup has a live worker", 0);
+        nxrt::modules_unload_all();
+        nxrt::hle_clear();
+        mem::shutdown();
+        if (mem::initialised()) {
+            NXLOG_E("synthetic", "memory teardown failed; mappings retained");
+            nxrt::log_shutdown();
+            report = "FAIL: real memory teardown failed; see runtime log";
+            return false;
+        }
+        nxrt::log_shutdown();
+        report = (ok ? "PASS: " : "FAIL: ") + text;
+        return ok;
+    };
+    if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION)
+        return finish(false, "generated-code ABI mismatch");
+    if (!mem::init() || !mem::heap_create(kSize) || !mem::heap_commit(0, kSize))
+        return finish(false, "real fixed-address / memfd heap initialization failed; see runtime log");
+    const uint64_t alias = mem::heap_alias(0, kSize);
+    if (alias != mem::kAliasBase || !mem::commit(mem::kStackBase, kSize))
+        return finish(false, "real shared heap alias or guest stack mapping failed");
+    std::string err;
+    auto* module = nxrt::module_load_memory(guest_image, sizeof guest_image, {"synthetic-core"}, &err);
+    if (!module) return finish(false, "production ELF loader: " + err);
+    if (!nxrt::module_link_all() || !module->linked() || !module->tls().present() ||
+        nxrt::module_register_nxmodule(module, &nxmod_ipc) != size_t(nxmod_ipc.nfns) ||
+        nxrt::nxmodule_by_name("ipc") != &nxmod_ipc)
+        return finish(false, "real module linking, TLS template or lifted registration failed");
+    const uint64_t slot = module->find_symbol("bridge_slot");
+    const uint64_t bridge = nxrt::hle_register("synthetic:hipc-and-wait", ipc_and_wait);
+    if (!slot || !bridge || nxrt::hle_stub_count())
+        return finish(false, "synthetic bridge symbol/HLE registration failed");
+    *reinterpret_cast<uint64_t*>(slot) = bridge;
+    k::ThreadParams params;
+    params.entry = module->entry();
+    params.arg = mem::kHeapBase;
+    params.stack_top = mem::kStackBase + kSize;
+    params.name = "synthetic-core";
+    const uint32_t handle = k::thread_create(params);
+    if (!handle || k::thread_start(handle) != k::kOk)
+        return finish(false, "real kernel worker creation/start failed");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (k::sync_wait_report().find("WaitForAddress") == std::string::npos) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            nxrt::trap("runtime core worker did not enter the real address wait queue", params.entry);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    alignas(16) uint32_t words[4]{};
-    Ctx c{};
-    c.x[0] = reinterpret_cast<uintptr_t>(words);
-    call_indirect(&c, 0x20000);
-    if (c.x[0] != 0x600d || c.x[3] != 1 ||
-        std::memcmp(words, nxrt_test::kHipcWords_tipc_request, sizeof(words))) {
-        report = "FAIL: lifted guest / upstream HIPC known-result mismatch";
-        return false;
+    if (k::signal_to_address(kGate, 1, 0, 1) != k::kOk)
+        nxrt::trap("runtime core address signal failed", kGate);
+    int32_t index = -1;
+    if (k::wait_synchronization(&handle, 1, 5000000000ll, &index) != k::kOk || index != 0 ||
+        !k::thread_join(handle, 5000))
+        nxrt::trap("runtime core worker failed to exit/join", handle);
+    auto thread = k::handle_as<k::KThread>(handle);
+    const bool correct = thread && thread->ctx.x[0] == 0x600d && thread->ctx.x[3] == 1 &&
+        *reinterpret_cast<const uint32_t*>(alias + 24) == 42 &&
+        !std::memcmp(reinterpret_cast<const void*>(alias), nxrt_test::kHipcWords_tipc_request, 16) &&
+        nxrt::hle_calls(bridge) == 1 && nxrt::diag_threads().empty();
+    thread.reset();
+    if (!correct) return finish(false, "loaded lifted worker / TLS / shared alias / HIPC known-result mismatch");
+    char identity[512];
+    char domain[256] = "unavailable";
+    if (FILE* f = std::fopen("/proc/self/attr/current", "r")) {
+        if (!std::fgets(domain, sizeof domain, f)) std::snprintf(domain, sizeof domain, "unreadable");
+        std::fclose(f);
+        domain[std::strcspn(domain, "\r\n")] = 0;
     }
-    report = "PASS: lifted AArch64 -> guest_svc -> upstream HIPC parse\n"
-             "TIPC type=17; service=set:sys; bridge calls=1; guest result=0x600d\n\n"
-             "Synthetic CPU + IPC marshalling only. No service routing, game data, graphics or gameplay.";
-    return true;
+    std::snprintf(identity, sizeof identity, "pid=%ld uid=%ld page=%ld; SELinux=%s",
+                  static_cast<long>(getpid()), static_cast<long>(getuid()), sysconf(_SC_PAGESIZE), domain);
+    return finish(true, std::string("Android runtime-core synthetic boot\n") +
+        "real ELF loader -> NxModule registry -> kernel worker -> production dispatch\n"
+        "fixed module/stack/TLS + memfd heap/shared alias; TLS result=42\n"
+        "real wait/signal/exit/join + diagnostic registry + HIPC parse\n"
+        "TIPC set:sys; bridge calls=1; guest result=0x600d\n" + identity +
+        "\n\nNo game boot, OS service routing, graphics, audio or input. Unsupported SVC/EH paths are not emulated.");
 }
