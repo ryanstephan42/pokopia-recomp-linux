@@ -50,7 +50,7 @@ int trace_site(::Ctx* c, uint64_t addr, void* user) {
     // [x0], the first word x0 points at (a vtable when x0 is an object), when x0 looks like a guest address
     const auto selected = mem::layout();
     auto peek = [selected](uint64_t a) -> uint64_t {
-        return (((a >= 0x7000000000ull && a < mem::kGuestVaEnd) || selected.contains_internal(a)) &&
+        return (((a >= 0x7000000000ull && a < mem::kGuestVaEnd) || selected.contains_managed(a)) &&
                 (a & 7) == 0) ? *reinterpret_cast<const uint64_t*>(a) : 0;
     };
     const uint64_t x0 = c->x[0], m0 = peek(x0);

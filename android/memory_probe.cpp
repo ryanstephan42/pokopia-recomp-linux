@@ -3,11 +3,34 @@
 #include "../runtime/src/mem/posix_span.h"
 
 #include <csignal>
+#include <array>
+#include <cerrno>
 #include <cstdio>
 #include <limits>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#if defined(NXRT_TEST_MMAP_WRAP)
+enum class MapFault { None, RefuseShared, OccupyShared };
+MapFault map_fault = MapFault::None;
+uint64_t fault_address = 0;
+void* foreign_mapping = nullptr;
+extern "C" void* __real_mmap(void*, size_t, int, int, int, off_t);
+extern "C" void* __wrap_mmap(void* at, size_t size, int prot, int flags, int fd, off_t offset) {
+    if (map_fault != MapFault::None && reinterpret_cast<uintptr_t>(at) == fault_address &&
+        fd >= 0 && (flags & MAP_SHARED)) {
+        const auto fault = map_fault;
+        map_fault = MapFault::None;
+        if (fault == MapFault::OccupyShared)
+            foreign_mapping = __real_mmap(at, size, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | 0x100000, -1, 0);
+        errno = fault == MapFault::OccupyShared ? EEXIST : ENOMEM;
+        return MAP_FAILED;
+    }
+    return __real_mmap(at, size, prot, flags, fd, offset);
+}
+#endif
 
 namespace {
 namespace mem = nxrt::mem;
@@ -115,16 +138,16 @@ bool heap_aliases() {
     REQUIRE(mem::heap_reserved() == 4 * kGr && mem::heap_committed() == 0);
     REQUIRE(mem::heap_create(kGr) && mem::heap_reserved() == 4 * kGr);
     const uint64_t alias = mem::heap_alias(kGr, kGr);
-    REQUIRE(alias >= mem::kAliasBase && alias < mem::kAliasBase + mem::kAliasSize);
+    REQUIRE(alias >= mem::layout().alias_base && alias < mem::layout().alias_base + mem::kAliasSize);
     REQUIRE(!mem::is_mapped(alias, 1) && access_faults(alias, false));
     REQUIRE(mem::heap_commit(kGr, kGr));
     REQUIRE(mem::heap_committed() == kGr && mem::heap_commit(kGr, kGr));
     REQUIRE(mem::heap_committed() == kGr);
     REQUIRE(mem::is_mapped(alias, kGr));
-    byte(mem::kHeapBase + kGr) = 0x11;
+    byte(mem::layout().heap_base + kGr) = 0x11;
     REQUIRE(byte(alias) == 0x11);
     byte(alias + 1) = 0x22;
-    REQUIRE(byte(mem::kHeapBase + kGr + 1) == 0x22);
+    REQUIRE(byte(mem::layout().heap_base + kGr + 1) == 0x22);
     const uint64_t read_only = mem::heap_alias(kGr, kGr, 0, mem::Prot::R);
     REQUIRE(read_only && access_faults(read_only, true) && byte(read_only) == 0x11);
     REQUIRE(!mem::heap_alias(0, kGr, alias));  // exact alias collision must not replace the first view
@@ -134,32 +157,32 @@ bool heap_aliases() {
     auto* private_bytes = static_cast<volatile uint8_t*>(private_view);
     private_bytes[2] = 0x33;
     REQUIRE(byte(alias + 2) == 0x33);
-    REQUIRE(mem::protect(mem::kHeapBase + kGr, host_page, mem::Prot::R));
+    REQUIRE(mem::protect(mem::layout().heap_base + kGr, host_page, mem::Prot::R));
     byte(alias) = 0x44;
-    REQUIRE(byte(mem::kHeapBase + kGr) == 0x44 && access_faults(mem::kHeapBase + kGr, true));
+    REQUIRE(byte(mem::layout().heap_base + kGr) == 0x44 && access_faults(mem::layout().heap_base + kGr, true));
     REQUIRE(mem::heap_decommit(kGr, host_page));
-    REQUIRE(mem::heap_committed() == kGr - host_page && access_faults(mem::kHeapBase + kGr, false));
+    REQUIRE(mem::heap_committed() == kGr - host_page && access_faults(mem::layout().heap_base + kGr, false));
     REQUIRE(byte(alias) == 0x44 && private_bytes[2] == 0x33);
     byte(alias) = 0x66;
     REQUIRE(mem::heap_commit(kGr, host_page));
-    REQUIRE(byte(mem::kHeapBase + kGr) == 0x66 && mem::heap_committed() == kGr);
+    REQUIRE(byte(mem::layout().heap_base + kGr) == 0x66 && mem::heap_committed() == kGr);
     REQUIRE(!mem::decommit(alias, host_page));
 
     const uint64_t before_commit = mem::heap_alias(0, kGr);
-    REQUIRE(before_commit && !mem::is_mapped(mem::kHeapBase, 1));
+    REQUIRE(before_commit && !mem::is_mapped(mem::layout().heap_base, 1));
     REQUIRE(mem::commit(before_commit, host_page));  // section commit is visible through all views
     byte(before_commit) = 0x77;
-    REQUIRE(byte(mem::kHeapBase) == 0x77 && mem::heap_committed() == kGr);
+    REQUIRE(byte(mem::layout().heap_base) == 0x77 && mem::heap_committed() == kGr);
     uint64_t offset = 0;
     REQUIRE(mem::heap_offset_of(alias + 5, &offset) && offset == kGr + 5);
-    REQUIRE(mem::heap_offset_of(mem::kHeapBase + 3, &offset) && offset == 3);
+    REQUIRE(mem::heap_offset_of(mem::layout().heap_base + 3, &offset) && offset == 3);
     REQUIRE(!mem::heap_offset_of(reinterpret_cast<uintptr_t>(private_view), &offset));
     std::vector<std::pair<uint64_t, uint64_t>> ranges;
     mem::heap_alias_ranges(ranges);
     REQUIRE(ranges.size() == 3 && mem::heap_alias_count() == 3);
     REQUIRE(!mem::heap_alias(mem::kPage, kGr));
     REQUIRE(!mem::heap_alias(0, mem::kPage));
-    REQUIRE(!mem::heap_alias(0, kGr, mem::kAliasBase + 1));
+    REQUIRE(!mem::heap_alias(0, kGr, mem::layout().alias_base + 1));
     REQUIRE(!mem::heap_commit(4 * kGr, host_page));
     REQUIRE(!mem::heap_decommit(4 * kGr - host_page, 2 * host_page));
     REQUIRE(!mem::heap_private_view(4 * kGr, host_page));
@@ -171,7 +194,7 @@ bool heap_aliases() {
     REQUIRE(mem::is_mapped(read_only, kGr) && byte(read_only) == 0x66);
     mem::shutdown();  // also unmaps the two aliases the caller did not explicitly free
     REQUIRE(!mem::heap_exists() && !mem::initialised());
-    REQUIRE(mem::reserve_fixed(mem::kHeapBase, kGr, "heap shutdown cleanup"));
+    REQUIRE(mem::reserve_fixed(mem::layout().heap_base, kGr, "heap shutdown cleanup"));
     REQUIRE(mem::reserve_fixed(read_only, kGr, "alias shutdown cleanup"));
     return true;
 }
@@ -184,8 +207,8 @@ bool init_and_kernel() {
     REQUIRE(mem::init({4 * kGr, true}) && mem::init());
     const auto selected = mem::layout();
     REQUIRE(selected.stack_base != mem::kStackBase && selected.kernel_base != mem::kKernelBase);
-    REQUIRE(selected.stack_base + mem::kStackSize <= mem::kAliasBase &&
-            selected.kernel_base + mem::kKernelSize <= mem::kAliasBase);
+    REQUIRE(selected.stack_base + mem::kStackSize <= mem::layout().alias_base &&
+            selected.kernel_base + mem::kKernelSize <= mem::layout().alias_base);
     REQUIRE(selected.stack_base + mem::kStackSize <= selected.kernel_base ||
             selected.kernel_base + mem::kKernelSize <= selected.stack_base);
     REQUIRE(byte(mem::kKernelBase) == 0x58);
@@ -230,6 +253,9 @@ bool selection_failure_rollback() {
     const bool rolled_back = failed && mem::reserve_fixed(mem::kStackBase, kGr, "partial stack rolled back");
     const int released = munmap(blocker, size);
     REQUIRE(failed && unpublished && rolled_back && released == 0);
+    REQUIRE(mem::reserve_fixed(mem::kHeapBase, kGr, "partial heap capacity rolled back"));
+    REQUIRE(mem::reserve_fixed(mem::kAliasBase, kGr, "partial alias capacity rolled back"));
+    REQUIRE(mem::reserve_fixed(mem::kRemoteBase, kGr, "partial remote capacity rolled back"));
     mem::shutdown();
     REQUIRE(mem::init());  // a failed attempt must not poison later initialization
     return true;
@@ -237,11 +263,11 @@ bool selection_failure_rollback() {
 
 bool heap_collision_and_vm() {
     REQUIRE(mem::init({4 * kGr, false}));
-    REQUIRE(mem::reserve_fixed(mem::kHeapBase, kGr, "heap collision"));
-    REQUIRE(mem::commit(mem::kHeapBase, host_page));
-    byte(mem::kHeapBase) = 0x19;
-    REQUIRE(!mem::heap_create(kGr) && !mem::heap_exists() && byte(mem::kHeapBase) == 0x19);
-    REQUIRE(mem::release_fixed(mem::kHeapBase) && mem::heap_create(kGr));
+    REQUIRE(mem::reserve_fixed(mem::layout().heap_base, kGr, "heap collision"));
+    REQUIRE(mem::commit(mem::layout().heap_base, host_page));
+    byte(mem::layout().heap_base) = 0x19;
+    REQUIRE(!mem::heap_create(kGr) && !mem::heap_exists() && byte(mem::layout().heap_base) == 0x19);
+    REQUIRE(mem::release_fixed(mem::layout().heap_base) && mem::heap_create(kGr));
     const uint64_t a = mem::kMainBase;
     mem::vm_set(a, 3 * mem::kPage, mem::kMemCode, 5);
     mem::vm_set(a + mem::kPage, mem::kPage, mem::kMemCodeData, 3);
@@ -258,24 +284,92 @@ bool full_address_layout() {
     REQUIRE(mem::init({mem::kHeapMax, true}));
     REQUIRE(mem::reserve_fixed(mem::kMainBase, kGr, "full-layout main"));
     REQUIRE(mem::reserve_fixed(mem::kSdkBase, kGr, "full-layout SDK"));
-    REQUIRE(mem::reserve_fixed(mem::kRemoteBase, mem::kRemoteSize, "full-layout remote"));
+    REQUIRE(!mem::reserve_fixed(mem::layout().remote_base, mem::kRemoteSize, "remote already owned"));
     REQUIRE(mem::commit(mem::kMainBase, host_page) && mem::commit(mem::kSdkBase, host_page));
     byte(mem::kMainBase) = 0x71;
     byte(mem::kSdkBase) = 0x75;
     REQUIRE(mem::heap_create(0) && mem::heap_reserved() == mem::kHeapMax);
     REQUIRE(mem::heap_commit(0, host_page));
     REQUIRE(mem::heap_commit(mem::kHeapMax - host_page, host_page));
-    const uint64_t last = mem::kHeapBase + mem::kHeapMax - host_page;
-    byte(mem::kHeapBase) = 0x78;
+    const uint64_t last = mem::layout().heap_base + mem::kHeapMax - host_page;
+    byte(mem::layout().heap_base) = 0x78;
     byte(last) = 0x79;
     const uint64_t alias = mem::heap_alias(mem::kHeapMax - kGr, kGr);
-    REQUIRE(alias == mem::kAliasBase && byte(alias + kGr - host_page) == 0x79);
+    REQUIRE(alias == mem::layout().alias_base && byte(alias + kGr - host_page) == 0x79);
     byte(alias + kGr - host_page) = 0x7a;
     REQUIRE(byte(last) == 0x7a && byte(mem::kMainBase) == 0x71 && byte(mem::kSdkBase) == 0x75);
     REQUIRE(mem::heap_committed() == 2 * host_page);
-    std::puts("PASS: fixed main/SDK/remote + full stack/kernel + 12 GiB sparse heap coexist; end-of-heap alias coherent");
+    std::puts("PASS: fixed main/SDK + full managed windows + 12 GiB sparse heap coexist; end-of-heap alias coherent");
     return true;
 }
+
+bool relocated_managed_regions() {
+    const mem::Layout defaults;
+    const std::array old{defaults.heap_base, defaults.alias_base, defaults.remote_base,
+                         defaults.stack_base, defaults.kernel_base};
+    for (const auto at : old) {
+        REQUIRE(mem::reserve_fixed(at, kGr, "forced occupied managed default"));
+        REQUIRE(mem::commit(at, host_page));
+        byte(at) = 0x4d;
+    }
+    REQUIRE(mem::init());
+    const auto selected = mem::layout();
+    const std::array bases{selected.heap_base, selected.alias_base, selected.remote_base,
+                           selected.stack_base, selected.kernel_base};
+    const std::array sizes{mem::kHeapMax, mem::kAliasSize, mem::kRemoteSize, mem::kStackSize, mem::kKernelSize};
+    for (size_t i = 0; i < bases.size(); ++i) {
+        REQUIRE(bases[i] != old[i] && bases[i] + sizes[i] <= mem::kGuestVaEnd);
+        REQUIRE(!mem::reserve_fixed(bases[i] + sizes[i] - kGr, kGr, "complete capacity is held"));
+        for (size_t j = 0; j < i; ++j)
+            REQUIRE(bases[i] + sizes[i] <= bases[j] || bases[j] + sizes[j] <= bases[i]);
+    }
+    REQUIRE(!mem::commit(selected.heap_base, host_page));  // reservation is not a heap view yet
+    REQUIRE(mem::heap_create(0) && mem::heap_reserved() == mem::kHeapMax);
+    REQUIRE(mem::heap_commit(mem::kHeapMax - kGr, kGr));
+    const uint64_t last = selected.heap_base + mem::kHeapMax - 8;
+    *reinterpret_cast<uint64_t*>(last) = 0xfeed600d;
+    const uint64_t a = mem::heap_alias(mem::kHeapMax - kGr, kGr);
+    const uint64_t b = mem::heap_alias(mem::kHeapMax - kGr, kGr);
+    REQUIRE(a == selected.alias_base && b == a + kGr);
+    uint64_t offset = 0;
+    REQUIRE(mem::heap_offset_of(a + kGr - 8, &offset) && offset == mem::kHeapMax - 8);
+    REQUIRE(*reinterpret_cast<const uint64_t*>(a + kGr - 8) == 0xfeed600d);
+    *reinterpret_cast<uint64_t*>(b + kGr - 8) = 0x1234;
+    REQUIRE(*reinterpret_cast<const uint64_t*>(last) == 0x1234);
+    REQUIRE(mem::heap_alias_unmap(a) && mem::heap_alias_unmap(b));
+    REQUIRE(mem::heap_alias(0, 2 * kGr) == selected.alias_base);  // restored fragments coalesce
+    REQUIRE(!mem::heap_alias(0, mem::kAliasSize + kGr));
+    for (const auto at : old) REQUIRE(byte(at) == 0x4d);
+    REQUIRE(mem::layout().heap_base == selected.heap_base && mem::layout().alias_base == selected.alias_base);
+    mem::shutdown();
+    for (size_t i = 0; i < bases.size(); ++i)
+        REQUIRE(mem::reserve_fixed(bases[i], sizes[i], "all selected capacities released on shutdown"));
+    return true;
+}
+
+#if defined(NXRT_TEST_MMAP_WRAP)
+bool capacity_reacquisition() {
+    REQUIRE(mem::init());
+    const auto selected = mem::layout();
+    fault_address = selected.heap_base;
+    map_fault = MapFault::RefuseShared;
+    REQUIRE(!mem::heap_create(4 * kGr) && !mem::heap_exists());
+    REQUIRE(!mem::reserve_fixed(selected.heap_base, kGr, "failed map restored capacity"));
+    REQUIRE(mem::heap_create(4 * kGr) && mem::heap_commit(0, kGr));
+    fault_address = selected.alias_base;
+    map_fault = MapFault::OccupyShared;
+    REQUIRE(!mem::heap_alias(0, kGr));  // foreign winner must survive failed reacquisition
+    REQUIRE(foreign_mapping == reinterpret_cast<void*>(fault_address));
+    byte(fault_address) = 0x68;
+    REQUIRE(!mem::init() && !mem::heap_commit(0, host_page));
+    mem::shutdown();
+    const bool preserved = byte(fault_address) == 0x68;
+    const int released = munmap(foreign_mapping, kGr);
+    foreign_mapping = nullptr;
+    REQUIRE(preserved && released == 0 && mem::init());
+    return true;
+}
+#endif
 
 bool page_policy() {
     uint64_t start = 0, end = 0;
@@ -302,6 +396,10 @@ int main() {
         {"selection exhaustion and partial-init rollback", selection_failure_rollback},
         {"heap collision and Horizon VM metadata", heap_collision_and_vm},
         {"full declared address-space layout", full_address_layout},
+        {"relocated full managed capacities and coherent offsets", relocated_managed_regions},
+#if defined(NXRT_TEST_MMAP_WRAP)
+        {"mapping failure restore and foreign race preservation", capacity_reacquisition},
+#endif
         {"4 KiB/16 KiB checked-span policy", page_policy},
     };
     for (const auto& test : tests) {

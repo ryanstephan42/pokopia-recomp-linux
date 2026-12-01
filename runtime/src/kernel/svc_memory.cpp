@@ -75,7 +75,7 @@ bool within(uint64_t addr, uint64_t size, uint64_t base, uint64_t len) {
     return size <= len && addr >= base && addr - base <= len - size;
 }
 bool in_stack(uint64_t addr, uint64_t size) { return within(addr, size, mem::layout().stack_base, mem::kStackSize); }
-bool in_heap(uint64_t addr, uint64_t size, uint64_t heap) { return within(addr, size, mem::kHeapBase, heap); }
+bool in_heap(uint64_t addr, uint64_t size, uint64_t heap) { return within(addr, size, mem::layout().heap_base, heap); }
 // Every block of [addr, addr + size) is a module's .data/.bss (CodeData or AliasCodeData): states the kernel lets a process reprotect
 // (mesosphere: KMemoryState_FlagCanReprotect; the SDK's rtld makes each module's RELRO read-only with SetMemoryPermission).
 bool all_code_data(uint64_t addr, uint64_t size) {
@@ -96,10 +96,12 @@ constexpr uint64_t kMapRegionBase = 0x0008000000ull, kMapRegionSize = 0x7FF80000
 // Keep fixed image/HLE/heap windows closed, and exclude internal regions even when selected below the main image.
 bool in_map_region(uint64_t addr, uint64_t size) {
     if (!within(addr, size, kMapRegionBase, mem::kMainBase - kMapRegionBase) &&
-        !within(addr, size, mem::kAliasBase, mem::kAliasSize)) return false;
+        !within(addr, size, mem::layout().alias_base, mem::kAliasSize)) return false;
     const auto selected = mem::layout();
     return !(addr < selected.stack_base + mem::kStackSize && selected.stack_base < addr + size) &&
-           !(addr < selected.kernel_base + mem::kKernelSize && selected.kernel_base < addr + size);
+           !(addr < selected.kernel_base + mem::kKernelSize && selected.kernel_base < addr + size) &&
+           !(addr < selected.heap_base + mem::kHeapMax && selected.heap_base < addr + size) &&
+           !(addr < selected.remote_base + mem::kRemoteSize && selected.remote_base < addr + size);
 }
 
 std::map<uint64_t, uint64_t> g_reserve_base;   // window address -> base of its host reservation (differs when addr is not 64 KiB aligned)
@@ -214,11 +216,11 @@ void set_heap_size(::Ctx* c) {
         return;
     }
     // Only the changed tail is touched in the vm map, so permissions set by SetMemoryPermission on the rest survive.
-    if (size > old) mem::vm_set(mem::kHeapBase + old, size - old, mem::kMemHeap, kPermRW);
-    if (size < old) mem::vm_set(mem::kHeapBase + size, old - size, mem::kMemFree, 0);
+    if (size > old) mem::vm_set(mem::layout().heap_base + old, size - old, mem::kMemHeap, kPermRW);
+    if (size < old) mem::vm_set(mem::layout().heap_base + size, old - size, mem::kMemFree, 0);
     g_heap_cur = size;
-    reg(c, 1) = mem::kHeapBase;
-    NXLOG_D(kTag, "SetHeapSize(%llx) -> %llx (was %llx)", U(size), U(mem::kHeapBase), U(old));
+    reg(c, 1) = mem::layout().heap_base;
+    NXLOG_D(kTag, "SetHeapSize(%llx) -> %llx (was %llx)", U(size), U(mem::layout().heap_base), U(old));
     svc_ret(c, kernel::kOk);
 }
 

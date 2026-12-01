@@ -76,9 +76,9 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
     switch (type) {
         case 0: out = game::info().platform == game::Platform::Switch2 ? kCoreMaskAppSwitch2 : kCoreMaskApp; return kernel::kOk;   // CoreMask
         case 1: out = kPriorityMaskApp; return kernel::kOk;                   // PriorityMask
-        case 2: out = mem::kAliasBase; return kernel::kOk;                    // AliasRegionAddress
+        case 2: out = mem::layout().alias_base; return kernel::kOk;                    // AliasRegionAddress
         case 3: out = mem::kAliasSize; return kernel::kOk;                    // AliasRegionSize
-        case 4: out = mem::kHeapBase; return kernel::kOk;                     // HeapRegionAddress
+        case 4: out = mem::layout().heap_base; return kernel::kOk;                     // HeapRegionAddress
         case 5: out = mem::kHeapMax; return kernel::kOk;                      // HeapRegionSize
         case 6: out = svc_total_memory(); return kernel::kOk;              // TotalMemorySize
         case 7: out = used_memory(); return kernel::kOk;                      // UsedMemorySize
@@ -132,7 +132,7 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
             return kernel::kOk;
         // Switch 2 kernels (switchbrew SVC, InfoType 29-33, 36-38). The remote region is an address range the SDK builds a
         // 64 KiB-aligned allocator over; nxrt keeps it in the free span below the HLE thunks.
-        case 29: if (sub != 0) return kInvalidCombination; out = mem::kRemoteBase; return kernel::kOk;   // RemoteRegionAddress
+        case 29: if (sub != 0) return kInvalidCombination; out = mem::layout().remote_base; return kernel::kOk;   // RemoteRegionAddress
         case 30: if (sub != 0) return kInvalidCombination; out = mem::kRemoteSize; return kernel::kOk;   // RemoteRegionSize
         case 31: case 32: out = 0; return kernel::kOk;                       // RemoteMemoryUsage / RemoteMemoryUsagePeak
         case 33: out = 0x1000; return kernel::kOk;                           // ProcessPageSize

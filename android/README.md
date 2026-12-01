@@ -108,11 +108,14 @@ The backend uses:
 - Non-replacing `mmap` fixed reservations with returned-address verification,
   including on older kernels that ignore `MAP_FIXED_NOREPLACE`. It never uses
   destructive `MAP_FIXED` or substitutes a different application-requested guest address.
-- One `mem::layout()` for internal stack/kernel bases. POSIX keeps defaults when available, otherwise chooses
-  full 4 GiB regions in own-process holes inside guest VA below the fixed windows. Selection retries racing
+- One `mem::layout()` for OS-managed heap/alias/remote/stack/kernel bases. POSIX keeps defaults when available,
+  otherwise chooses full capacities in own-process holes inside guest VA below the fixed image/HLE band. Selection retries racing
   collisions non-destructively, rolls back partial failures and publishes only a completed layout.
   Caller-requested exact mappings do not relocate, and cannot release an internal reservation.
   The selected layout is stable until shutdown; Windows retains its defaults.
+- Full heap/alias capacity is owned even before backing/view creation. View mapping splits an owned capacity span,
+  releases just that slice and reacquires it with exact non-replacing mmap; failure/unmap restores/coalesces the
+  reservation. A foreign winner is never overwritten or unmapped: restoration failure poisons the backend for shutdown.
 - `mprotect` for commitment/protection, and `MADV_DONTNEED` for anonymous
   decommit (recommit reads zeros). Range validation precedes changes; failures
   trigger protection rollback. A failed rollback poisons the backend until
@@ -126,10 +129,11 @@ The backend uses:
   and rejected**, never silently widened. Kernel bump allocations use whole host
   pages. Guest VM metadata still describes guest-sized ranges, not new OS mappings.
 
-Verified on 2026-12-01: seven memory test groups pass on the 4 KiB Linux host and
-in the earlier NDK-built static-Bionic ARM64 executable under QEMU. The updated host suite has eight groups,
-including forced default collisions, full-region selection, exhaustion/rollback and reinitialization.
-The selected-layout change has not been rerun under QEMU. Tests use actual
+Verified on 2026-12-01: ten memory test groups pass on the 4 KiB Linux host; nine compile with the NDK
+(the mmap fault wrapper is host-only). Seven groups ran under QEMU before the selected-layout redesign;
+the redesign has not been rerun under QEMU. The current suite covers all-five-default
+collisions, full-capacity/coherent end offsets, fragment coalescing, exhaustion/partial rollback and deterministic map-failure/foreign-race checks.
+The latter uses host-only link wrapping; the runtime library/APK contain no fault hooks. Tests use actual
 read/write faults, reject overlapping/foreign mappings without clobbering them,
 check anonymous discard, heap/alias/private-view coherence and cleanup, init
 rollback, range overflow, alignment, and kernel allocation. Main/SDK/remote,
@@ -163,13 +167,20 @@ diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias 
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 
-The native physical-phone check is **blocked**, despite the emulator result. On SM-S947U / Android 17,
+The historical v0.4 native physical-phone check was **blocked**, despite the earlier emulator result. On SM-S947U / Android 17,
 v0.3 found the default stack colliding with Scudo. V0.4's full mandatory fixed-window preflight finds the
 12 GiB heap `[0x7800000000,0x7b00000000)` occupied by ART LinearAlloc/shadow and native-library mappings,
-consistently across three processes and Activity recreation. The real synthetic ELF maps at its required address,
+consistently across repeated processes and Activity recreation. The real synthetic ELF maps at its required address,
 but selected stack/kernel initialization, memfd heap, linking and guest work are not reached.
-Host-selected regions alone cannot resolve the fixed heap contract. This is a VA collision, not a physical-RAM
-budget or SELinux denial; no heap relocation, reduced capacity or address translation is attempted.
+Selected stack/kernel regions alone could not resolve that fixed heap contract. This was a VA collision, not a physical-RAM
+budget or SELinux denial. V0.5 subsequently makes OS-managed heap/alias/remote addresses selectable as documented
+in the app README; **there has been no native-phone validation after that redesign**.
+
+Those are historical v0.4 results. The v0.5 development phase treats OS-provided heap/alias/remote bases as selected
+runtime conventions, migrates reporting/range/offset consumers and keeps fixed image/HLE addresses unchanged.
+It preserves every full capacity and uses actual lifted accesses through a nondefault heap pointer. The phone is
+not accessed in this phase; no native-phone validation is claimed after the redesign. See the app README for
+owned-capacity transitions, the full sparse heap's small committed footprint and source-only Windows/graphics limits.
 
 | Area | Source evidence and required work |
 |---|---|

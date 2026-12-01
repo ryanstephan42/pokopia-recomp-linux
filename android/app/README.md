@@ -82,7 +82,7 @@ No full-game startup, saved-world gameplay, native ARM64 hardware runtime-core b
 The full runtime CMake remains Windows-only; `android/core` is the explicit experimental subset. The prior pool-backed
 fixture's ASan result is not claimed for this real fixed-address layout. Stop at this runtime-core app boot milestone.
 
-## Physical-phone startup diagnosis and selected layout
+## Historical physical-phone startup diagnosis (v0.3/v0.4)
 
 Native USB checks use Samsung SM-S947U / QTI SM8850, Android 17/API37, 4 KiB app pages and enforcing SELinux
 (`untrusted_app_34`). The v0.3 APK established that the default 4 GiB stack at `0x7c00000000` intersects Scudo.
@@ -117,5 +117,42 @@ It remains stable until shutdown; Windows retains its defaults and Ctx ABI is un
 Forced-collision selection, exhaustion/rollback, exact-map refusal and cleanup/reinitialization pass on the host,
 as does the integrated guest boot. **Selected-layout execution is not phone-validated**, because the mandatory heap
 preflight fails first. Windows-only SVC/game consumers are migrated but not part of the Android core build.
-Changing internal regions cannot repair an occupied fixed heap window. Stop at this architecture limit:
+Changing only internal regions could not repair an occupied fixed heap window. V0.4 stopped at this architecture limit:
 no heap relocation, smaller required capacities, address translation, ASLR/Scudo changes or destructive fixed mappings.
+
+## Selected OS-managed layout (v0.5; no redesigned phone validation)
+
+The preceding physical-phone results are historical v0.3/v0.4 evidence. V0.5 extends the shared layout to heap,
+alias and remote VA as well as stack/kernel. Heap and region addresses originate in SetHeapSize/GetInfo; the
+generated-module ABI fixes image/code addresses, not a heap base. The lifter preserves literal immediates, so
+this source trace and synthetic test do **not** prove that arbitrary game code contains no baked-in data addresses.
+Main/SDK/lifter and HLE addresses are unchanged; guest pointers remain identity-mapped, with no translation layer.
+
+Initialization owns full 12 GiB heap, 8 GiB alias, 4 GiB remote and 4 GiB stack/kernel capacities simultaneously.
+Heap/alias free capacity remains reserved between uses. Installing a memfd view releases only its owned slice,
+then uses non-replacing exact mmap; a failure restores that reservation or explicitly poisons the backend when a
+foreign winner prevents restoration. Alias unmap reacquires/coalesces capacity the same way. No released hole is
+assumed to stay free. Initialization rollback/shutdown only unmaps tracked owned pieces, never a foreign winner.
+
+The app intentionally occupies the old heap base through the real exact-mapping API, or retains an existing host
+occupant when that exact reservation reports EEXIST. The host integration also exercises and preserves such an occupant.
+Lifted guest stores/loads,
+the runtime wait queue, TLS and HIPC use the different selected heap address passed in x0. It creates a full
+**12 GiB sparse memfd heap**, committing only **64 KiB plus one host page**, and checks an alias/private view of
+the end of that heap. VA capacity and sparse file size are not physical RAM consumption or a game memory budget.
+The host test forces all five old bases occupied and checks disjoint full capacities, offsets, fragmentation,
+cleanup and reinitialization. Host-only mmap link wrapping injects view-map failure and a real foreign winner to
+verify exact restoration/poison/shutdown behavior; this instrumentation is not in the APK or runtime library.
+
+Windows retains defaults. SVC reporting/validation, Windows write-watch and NVN pool/texture offset consumers
+are source-migrated but Windows/graphics are not built or exercised by this APK; POSIX SVC dispatch, GPU import
+drivers, game boot, EH and main adoption remain unported. No physical device is queried, installed or tested in
+this phase. Any Android emulator execution is ARM64 through its x86-64 native bridge, not native-phone execution.
+
+V0.5 passed two independent process starts and one same-process Activity recreation in the isolated Android 14 /
+API 34 emulator: three checked boots, TLS 42 and guest result `0x600d`. The old heap was occupied and the selected
+heap was `0x5d00000000`; all full managed capacities were owned together and end-of-heap views were coherent.
+The installed package was ARM64 (`arm64-v8a`) executing through `libndk_translation.so` on the x86-64 emulator,
+with 4096-byte app pages and `untrusted_app` SELinux domain. This is Android app-process evidence, not native
+ARM64 hardware, a real 16 KiB host, graphics/GPU import or game execution. **No native-phone validation has
+occurred after this redesign.** The previous phone report/APK remain unchanged historical artifacts.

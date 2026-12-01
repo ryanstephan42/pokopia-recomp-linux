@@ -211,9 +211,9 @@ bool shadow_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     sc->guest = g->base + off;
     sc->size = size;
     sc->npages = (size + kShPage - 1) / kShPage;
-    const uint64_t delta = (reinterpret_cast<uint64_t>(sc->guest) - mem::kHeapBase) & (mem::kAllocGranularity - 1);
+    const uint64_t delta = (reinterpret_cast<uint64_t>(sc->guest) - mem::layout().heap_base) & (mem::kAllocGranularity - 1);
     if (!c.view && g->viewed) {
-        const uint64_t voff = reinterpret_cast<uint64_t>(sc->guest) - mem::kHeapBase - delta;
+        const uint64_t voff = reinterpret_cast<uint64_t>(sc->guest) - mem::layout().heap_base - delta;
         const uint64_t vsize = (delta + size + mem::kAllocGranularity - 1) & ~(mem::kAllocGranularity - 1);
         c.view = mem::heap_private_view(voff, std::min<uint64_t>(vsize, mem::heap_reserved() - voff));
     }
@@ -321,7 +321,7 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     // Import through a small private view of the same section pages when the range lies in the heap's primary view (see mem::heap_private_view).
     uint8_t* import_ptr = reinterpret_cast<uint8_t*>(start);
     if (g->viewed) {
-        const uint64_t soff = start - mem::kHeapBase;
+        const uint64_t soff = start - mem::layout().heap_base;
         const uint64_t voff = soff & ~(mem::kAllocGranularity - 1);
         const uint64_t delta = soff - voff;
         const uint64_t vsize = (delta + size + mem::kAllocGranularity - 1) & ~(mem::kAllocGranularity - 1);
@@ -432,7 +432,7 @@ PoolGpu* import_pool(MemoryPool* p) {
     g->base = reinterpret_cast<uint8_t*>(start);
     g->size = size;
     static const bool use_view = config_get_bool("nvn", "pool_view", true);      // [nvn] pool_view = 0: import the pool's own address (slow)
-    g->viewed = use_view && mem::heap_exists() && start >= mem::kHeapBase && start + size <= mem::kHeapBase + mem::heap_reserved();
+    g->viewed = use_view && mem::heap_exists() && start >= mem::layout().heap_base && start + size <= mem::layout().heap_base + mem::heap_reserved();
     if (chunked) {
         g->stride = stride;
         g->clen = stride + import_overlap();

@@ -15,14 +15,14 @@ namespace nxrt::mem {
 
 // ---- fixed windows and default internal-region locations ----
 constexpr uint64_t kMainBase = 0x7100000000ull;     // main module image (the game): its lifted address, identity mapped
-constexpr uint64_t kRemoteBase = 0x7200000000ull;   // Switch 2 remote region (svcGetInfo 29/30): reserved address space
+constexpr uint64_t kRemoteBase = 0x7200000000ull;   // default only; GetInfo uses layout().remote_base
 constexpr uint64_t kRemoteSize = 0x100000000ull;   // 4 GiB
 constexpr uint64_t kHleBase = 0x7400000000ull;      // placeholder addresses for host functions (never mapped): see dispatch.h
 constexpr uint64_t kHleSize = 0x1000000ull;         // 16 bytes per thunk
 constexpr uint64_t kSdkBase = 0x7500000000ull;      // sdk / subsdk modules sit at their own bases from here on
-constexpr uint64_t kHeapBase = 0x7800000000ull;     // primary view of the heap section (svcSetHeapSize / nn::os memory heap)
+constexpr uint64_t kHeapBase = 0x7800000000ull;     // default only; primary view uses layout().heap_base
 constexpr uint64_t kHeapMax = 0x300000000ull;       // 12 GiB for the heap view (Switch 2 applications use 8+ GiB)
-constexpr uint64_t kAliasBase = 0x6000000000ull;    // views of heap pages made on request (pools, shared memory, MapMemory)
+constexpr uint64_t kAliasBase = 0x6000000000ull;    // default only; views use layout().alias_base
 constexpr uint64_t kAliasSize = 0x200000000ull;     // 8 GiB
 constexpr uint64_t kStackBase = 0x7C00000000ull;    // default only; consumers must use layout().stack_base
 constexpr uint64_t kStackSize = 0x100000000ull;
@@ -35,23 +35,29 @@ constexpr uint64_t kGuestVaEnd = 0x8000000000ull;   // exclusive 39-bit guest ad
 struct Layout {
     uint64_t stack_base = kStackBase;
     uint64_t kernel_base = kKernelBase;
-    bool contains_internal(uint64_t addr) const {
+    uint64_t heap_base = kHeapBase;
+    uint64_t alias_base = kAliasBase;
+    uint64_t remote_base = kRemoteBase;
+    bool contains_managed(uint64_t addr) const {
         return (addr >= stack_base && addr - stack_base < kStackSize) ||
-               (addr >= kernel_base && addr - kernel_base < kKernelSize);
+               (addr >= kernel_base && addr - kernel_base < kKernelSize) ||
+               (addr >= heap_base && addr - heap_base < kHeapMax) ||
+               (addr >= alias_base && addr - alias_base < kAliasSize) ||
+               (addr >= remote_base && addr - remote_base < kRemoteSize);
     }
 };
 // Published only after successful init; immutable until successful shutdown. Uninitialized state returns defaults.
-// Windows keeps the defaults. POSIX may select full-sized internal regions; exact application mappings never relocate.
+// Windows keeps the defaults. POSIX may select full-sized OS-managed regions; exact application mappings never relocate.
 Layout layout();
 
 enum class Prot { None, R, RW, RX, RWX };
 
 struct Config {
     uint64_t heap_reserve = 0;        // 0 = configured default on Windows; experimental Android backend: kHeapMax
-    bool reserve_regions = true;      // select/reserve full stack + kernel; false keeps defaults without reserving them
+    bool reserve_regions = true;      // POSIX: own all full managed windows; Windows: stack/kernel only. False keeps defaults.
 };
 
-bool init(const Config& cfg = {});    // idempotent; reserves stack + kernel regions, creates nothing else
+bool init(const Config& cfg = {});    // idempotent; POSIX reserves full capacities, but creates heap backing only in heap_create
 void shutdown();                      // unmaps everything this module created (tests)
 bool initialised();
 
@@ -66,11 +72,11 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align = kPage);   // committed RW 
 bool is_mapped(uint64_t addr, uint64_t size);                // every byte of the range is committed and accessible (VirtualQuery)
 
 // ---- heap section ---------------------------------------------------------------------------------------------------
-// One pagefile-backed section (SEC_RESERVE, nothing is charged until committed) with a primary view at kHeapBase.
+// One sparse backing object with a primary view at layout().heap_base; VA capacity is distinct from resident RAM.
 bool heap_create(uint64_t reserve_bytes);       // 0 = use the configured size; a second call is ignored
 bool heap_exists();
 uint64_t heap_reserved();                       // section size
-bool heap_commit(uint64_t offset, uint64_t size);     // commit [kHeapBase+offset, +size) (page granularity)
+bool heap_commit(uint64_t offset, uint64_t size);     // commit [layout().heap_base+offset, +size) (page granularity)
 bool heap_decommit(uint64_t offset, uint64_t size);
 uint64_t heap_committed();                      // bytes committed through heap_commit minus heap_decommit
 // Another view of section pages [offset, offset+size). offset and size must be multiples of kAllocGranularity.
