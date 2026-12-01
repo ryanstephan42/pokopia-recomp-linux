@@ -156,6 +156,12 @@ diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias 
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 
+The first native physical-phone check is **blocked**, despite the emulator result: on SM-S947U / Android 17,
+the complete 4 GiB stack region at `0x7c00000000` collides with the app's Scudo allocator VMAs.
+The v0.3 APK reports exact non-clobbering failure metadata and visible diagnostics; see the app README.
+A shared runtime-layout design is needed before relocating public fixed regions safely. This is not a memfd or
+SELinux denial, nor evidence that kernel/heap/module mapping would succeed afterward.
+
 | Area | Source evidence and required work |
 |---|---|
 | Runtime host | `runtime/CMakeLists.txt` still rejects non-Windows builds. `android/core` is an explicit portable production subset, not the full runtime, loader/OS startup or game boot. |

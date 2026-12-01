@@ -63,6 +63,16 @@ bool run_lifted_ipc(std::string& report) {
     logging.stderr_all = true;
     nxrt::log_init(logging);
     nxrt::config_set("threads", "host_stack_mb", "2");
+    char identity[512];
+    char domain[256] = "unavailable";
+    if (FILE* f = std::fopen("/proc/self/attr/current", "r")) {
+        if (!std::fgets(domain, sizeof domain, f)) std::snprintf(domain, sizeof domain, "unreadable");
+        std::fclose(f);
+        domain[std::strcspn(domain, "\r\n")] = 0;
+        if (char* categories = std::strstr(domain, ":s0:")) categories[3] = 0;
+    }
+    std::snprintf(identity, sizeof identity, "app page=%ld; SELinux=%s", sysconf(_SC_PAGESIZE), domain);
+    NXLOG_I("synthetic", "%s", identity);
     const auto finish = [&](bool ok, const std::string& text) {
         k::kernel_reset();
         if (k::thread_count_running()) nxrt::trap("runtime core cleanup has a live worker", 0);
@@ -72,11 +82,11 @@ bool run_lifted_ipc(std::string& report) {
         if (mem::initialised()) {
             NXLOG_E("synthetic", "memory teardown failed; mappings retained");
             nxrt::log_shutdown();
-            report = "FAIL: real memory teardown failed; see runtime log";
+            report = std::string("FAIL: real memory teardown failed; see runtime log\n") + identity;
             return false;
         }
         nxrt::log_shutdown();
-        report = (ok ? "PASS: " : "FAIL: ") + text;
+        report = (ok ? "PASS: " : "FAIL: ") + text + "\n" + identity;
         return ok;
     };
     if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION)
@@ -125,19 +135,10 @@ bool run_lifted_ipc(std::string& report) {
         nxrt::hle_calls(bridge) == 1 && nxrt::diag_threads().empty();
     thread.reset();
     if (!correct) return finish(false, "loaded lifted worker / TLS / shared alias / HIPC known-result mismatch");
-    char identity[512];
-    char domain[256] = "unavailable";
-    if (FILE* f = std::fopen("/proc/self/attr/current", "r")) {
-        if (!std::fgets(domain, sizeof domain, f)) std::snprintf(domain, sizeof domain, "unreadable");
-        std::fclose(f);
-        domain[std::strcspn(domain, "\r\n")] = 0;
-    }
-    std::snprintf(identity, sizeof identity, "pid=%ld uid=%ld page=%ld; SELinux=%s",
-                  static_cast<long>(getpid()), static_cast<long>(getuid()), sysconf(_SC_PAGESIZE), domain);
     return finish(true, std::string("Android runtime-core synthetic boot\n") +
         "real ELF loader -> NxModule registry -> kernel worker -> production dispatch\n"
         "fixed module/stack/TLS + memfd heap/shared alias; TLS result=42\n"
         "real wait/signal/exit/join + diagnostic registry + HIPC parse\n"
-        "TIPC set:sys; bridge calls=1; guest result=0x600d\n" + identity +
+        "TIPC set:sys; bridge calls=1; guest result=0x600d"
         "\n\nNo game boot, OS service routing, graphics, audio or input. Unsupported SVC/EH paths are not emulated.");
 }

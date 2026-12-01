@@ -78,6 +78,31 @@ This does not establish a phone's address-space/SELinux/seccomp compatibility, p
 host, executable-memory policy elsewhere or a multi-gigabyte game heap. Independent 4 KiB changes on 16 KiB hosts
 still explicitly fail. ELF/APK 16 KiB alignment is not 16 KiB guest-memory compatibility.
 
-No full-game startup, saved-world gameplay, native ARM64 hardware, GPU rendering, audio or input is established.
+No full-game startup, saved-world gameplay, native ARM64 hardware runtime-core boot, GPU rendering, audio or input is established.
 The full runtime CMake remains Windows-only; `android/core` is the explicit experimental subset. The prior pool-backed
 fixture's ASan result is not claimed for this real fixed-address layout. Stop at this runtime-core app boot milestone.
+
+## Physical-phone startup diagnosis
+
+The v0.3 diagnostic APK was tested natively over authorized USB on Samsung SM-S947U / QTI SM8850,
+Android 17/API37, with 4 KiB app pages and enforcing SELinux (`untrusted_app_34`).
+The unchanged fixed-layout policy fails reproducibly: the full 4 GiB stack reservation at `0x7c00000000`
+overlaps the app's own `[anon:scudo:primary_reserve]` / `[anon:scudo:primary]` mappings. `MAP_FIXED_NOREPLACE`
+returns `EEXIST` without clobbering them. No memfd heap, module or worker result was reached on the phone.
+
+Failure logs now include the requested address/length and at most 16 relevant own-process overlapping VMAs
+(range, permissions, offset, basename/anonymous label only), never memory bytes or a general maps dump.
+App page size/domain are collected before initialization so failures preserve that evidence; per-app UID/category
+identifiers are omitted. The Activity uses explicit black-on-white, scrollable text so diagnostics remain visible
+under the phone's theme. It removes the action bar and applies system-bar/cutout insets explicitly: the phone user
+confirmed the earlier report was partly hidden under the header, and the final foreground screenshot shows the failure
+and app page/domain text. No phone display settings or hardware-rendering policy is changed.
+
+This cannot be fixed by privately moving a backend mapping: public `kStackBase`/`kKernelBase` constants define the
+address contract, stack `GetInfo` reports them, memory SVCs validate them, and callers commit explicit guest addresses.
+The thread creation API accepts a stack pointer and receives allocated TLS pointers, but those local flexibilities
+are not a negotiated runtime address-space layout. A follow-up design must replace relevant constant consumers with
+a shared runtime layout and reserve full-sized disjoint regions safely within guest address-space constraints,
+while preserving module/lifter fixed addresses and heap/alias coherence. Kernel/heap/module conflicts after that are
+not yet tested. No magic replacement addresses, reduced reservations, allocator/security changes or destructive
+fixed mappings are used. Windows allocation behavior remains unchanged.

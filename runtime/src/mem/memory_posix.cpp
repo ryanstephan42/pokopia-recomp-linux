@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -82,10 +83,44 @@ void* pointer(uint64_t a) { return reinterpret_cast<void*>(static_cast<uintptr_t
 uint64_t address(void* p) { return reinterpret_cast<uintptr_t>(p); }
 uint64_t round_up(uint64_t n, uint64_t alignment) { return (n + alignment - 1) & ~(alignment - 1); }
 
+void log_overlaps(uint64_t at, uint64_t size) {
+    FILE* maps = std::fopen("/proc/self/maps", "r");
+    if (!maps) {
+        os_fail("open own-process mapping metadata");
+        return;
+    }
+    char line[2048];
+    size_t overlaps = 0;
+    while (std::fgets(line, sizeof line, maps)) {
+        unsigned long long first = 0, last = 0, offset = 0;
+        char perms[5]{};
+        int name_offset = 0;
+        if (std::sscanf(line, "%llx-%llx %4s %llx %*s %*s %n",
+                        &first, &last, perms, &offset, &name_offset) != 4 ||
+            first >= at + size || last <= at) continue;
+        ++overlaps;
+        if (overlaps > 16) continue;
+        char* name = line + name_offset;
+        name[std::strcspn(name, "\r\n")] = 0;
+        // Only a label/basename, never an app-private directory or a full maps dump.
+        const char* label = std::strrchr(name, '/');
+        label = label ? label + 1 : (*name ? name : "anonymous");
+        NXLOG_E(kTag, "own-process overlap [0x%llx,0x%llx) %s offset=0x%llx backing=%.160s",
+                first, last, perms, offset, label);
+    }
+    if (std::ferror(maps)) os_fail("read own-process mapping metadata");
+    std::fclose(maps);
+    NXLOG_E(kTag, "own-process overlaps: %zu (at most 16 shown)", overlaps);
+}
+
 void* map_exact(uint64_t at, uint64_t size, int flags, int fd = -1, uint64_t offset = 0) {
     void* p = mmap(pointer(at), size, PROT_NONE, flags | kFixedNoReplace, fd, static_cast<off_t>(offset));
     if (p == MAP_FAILED) {
-        os_fail("mmap fixed (no replacement)");
+        const int error = errno;
+        NXLOG_E(kTag, "mmap fixed (no replacement) addr=0x%llx length=0x%llx: %s (errno %d)",
+                static_cast<unsigned long long>(at), static_cast<unsigned long long>(size),
+                std::strerror(error), error);
+        if (error == EEXIST) log_overlaps(at, size);
         return nullptr;
     }
     if (address(p) != at) {
