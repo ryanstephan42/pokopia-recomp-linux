@@ -3,6 +3,8 @@
 // image at the address it was lifted for; the heap is a view of a pagefile-backed section so that further views (NVN
 // memory pools, shared memory, MapMemory aliases) can alias the same physical pages.
 // Pattern from smo-recomp (runtime/core/hostrt.c, runtime/os/smo_nn.c) and SuperMarioWonderRecomp (runtime/src/memory.cpp).
+// Experimental Android/Linux implementation: src/mem/memory_posix.cpp, selected by android/CMakeLists.txt.
+// Its host-page, owned-range and integration restrictions are documented in android/README.md; Windows is unchanged.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -32,7 +34,7 @@ constexpr uint64_t kAllocGranularity = 0x10000;     // views of a section start 
 enum class Prot { None, R, RW, RX, RWX };
 
 struct Config {
-    uint64_t heap_reserve = 0;        // bytes of section; 0 = [memory] heap_gb from the config (default 6 GiB)
+    uint64_t heap_reserve = 0;        // 0 = configured default on Windows; experimental Android backend: kHeapMax
     bool reserve_regions = true;      // reserve the stack and kernel regions (heap view is made by heap_create)
 };
 

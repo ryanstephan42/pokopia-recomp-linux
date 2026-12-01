@@ -1,11 +1,19 @@
 # Native Android component experiment
 
+<<<<<<< HEAD
 This directory contains an asset-free **runtime component proof** and a
 [combined installable synthetic APK](app/README.md), not an Android game port.
 The [NDK kernel worker proof](kernel_threads/README.md) separately exercises the real thread/wait/signal/join APIs.
 The component probe compiles the existing `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
 IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
+=======
+These are asset-free **runtime component proofs**, not an Android game port or
+an APK. The HIPC target compiles `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
+IPC wire encoder/decoder used by the runtime. The memory target implements the
+real `nxrt::mem` API using Android/Linux virtual memory. Neither uses Wine,
+proprietary assets, generated game code, or a substitute hello-world implementation.
+>>>>>>> 8cc4985 (Implement experimental Android guest memory backend)
 
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
@@ -73,12 +81,79 @@ passed all 19 fixtures under QEMU user mode. The normal executable requests
 `/system/bin/linker64`, depends on Android `libc.so`, `libm.so` and `libdl.so`,
 and has 16 KiB-aligned ELF load segments. No device was selected or accessed.
 
+## Guest virtual-memory backend
+
+`nxrt_posix_memory` compiles `runtime/src/mem/memory_posix.cpp`, an alternative
+implementation of `runtime/include/nxrt/memory.h`. Windows continues to use its
+unchanged `memory.cpp`; the new implementation is empty when compiled on Windows.
+The full runtime's Windows-only build guard has **not** been removed. The probe
+links a standalone stderr adapter for the runtime's logging API, not the Windows
+logger, configuration, gauges or write-watch implementation.
+
+```sh
+cmake --build android/build/host --target pokopia_memory_probe
+ctest --test-dir android/build/host -R android_guest_memory --output-on-failure
+cmake --build android/build/arm64 --target pokopia_memory_probe
+cmake --build android/build/arm64-static --target pokopia_memory_probe
+qemu-aarch64-static android/build/arm64-static/pokopia_memory_probe
+```
+
+Use the configuration commands above first. The static variant remains a QEMU
+user-mode check, not an Android OS test. No memory probe is installed or run on a
+device automatically. Its fault checks use forked children and signal handlers;
+the executable's test harness is not an Android Activity/JNI entrypoint.
+
+The backend uses:
+
+- Non-replacing `mmap` fixed reservations with returned-address verification,
+  including on older kernels that ignore `MAP_FIXED_NOREPLACE`. It never uses
+  destructive `MAP_FIXED` or substitutes a different guest address.
+- `mprotect` for commitment/protection, and `MADV_DONTNEED` for anonymous
+  decommit (recommit reads zeros). Range validation precedes changes; failures
+  trigger protection rollback. A failed rollback poisons the backend until
+  shutdown rather than reporting usable mappings.
+- A sparse `memfd_create`/`ftruncate` backing object and `MAP_SHARED` views for the
+  heap, aliases and GPU-private views. First commitment is visible across views;
+  heap decommit hides the primary view but preserves alias contents, matching the
+  existing Windows backend. Logical heap-commit accounting is not physical RSS.
+- Checked guest-4-KiB span rounding, followed by host-page alignment checks.
+  **Independent 4 KiB protection/commit/decommit on a 16 KiB host is unsupported
+  and rejected**, never silently widened. Kernel bump allocations use whole host
+  pages. Guest VM metadata still describes guest-sized ranges, not new OS mappings.
+
+Verified on 2026-12-01: seven memory test groups pass on the 4 KiB Linux host and
+in the NDK-built static-Bionic ARM64 executable under QEMU. Tests use actual
+read/write faults, reject overlapping/foreign mappings without clobbering them,
+check anonymous discard, heap/alias/private-view coherence and cleanup, init
+rollback, range overflow, alignment, and kernel allocation. Main/SDK/remote,
+full 4 GiB stack/kernel regions and a sparse **12 GiB heap** coexist at the real
+guest addresses, with first/last heap pages and an end-of-heap alias exercised.
+The 16 KiB span policy is modeled in focused tests; no real 16 KiB kernel/device
+has been tested.
+
+Deliberate limitations: mutations must lie inside one owned mapping; `is_mapped`
+only recognizes mappings this backend owns, not arbitrary host allocations or
+external `mprotect` changes. Automatic alias allocation avoids known owned ranges
+but fails on its first foreign collision instead of scanning the whole region;
+an explicit free target may be supplied. A zero `Config::heap_reserve` selects
+the Pokopia/Switch-2 maximum (12 GiB), not an INI setting. Shutdown requires the
+guest's users of these mappings to have stopped.
+
+Android kernel/SELinux/seccomp permission to create memfds, map these fixed
+addresses and use requested executable protections remains device-dependent.
+Returned syscall errors are logged; a device's seccomp policy may instead
+terminate a forbidden syscall. There is no anonymous-copy alias fallback.
+Linux overcommit/sparse mappings do not guarantee that a phone can physically
+back or keep resident the game's allocations. The current module loader's
+4 KiB segment changes and the Windows page write tracker cannot simply be used
+on a 16 KiB phone. These are host-memory milestones, not game compatibility.
+
 ## Remaining boundaries
 
 | Area | Source evidence and required work |
 |---|---|
 | Runtime host | `runtime/CMakeLists.txt` rejects non-Windows builds and links `psapi`; Windows headers/APIs occur throughout the runtime. This target isolates one portable source, not a port of `nxrt`. |
-| Guest memory | `runtime/src/mem/memory.cpp` uses `VirtualAlloc`, section views and aliases. An Android mapping implementation must preserve identity-mapped guest pointers, alias coherence and permissions, including devices with 16 KiB pages. |
+| Guest memory | Experimental `memory_posix.cpp` now implements the API with exact mappings and coherent aliases. Real Android policy/address-space compatibility and independent 4 KiB pages on 16 KiB hosts remain blockers; Windows write-watch is not ported. |
 | Threads and diagnostics | A pthread worker and shared kernel wait-queue backend now has an isolated NDK proof. Main-thread adoption, console scheduling, crash capture/profiling and full runtime lifecycle remain unported; see `kernel_threads/README.md`. |
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
