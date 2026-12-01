@@ -39,7 +39,6 @@ constexpr int64_t kMs = 1000000;                   // nanoseconds per millisecon
 constexpr double kTimerSlackMs = 1.0;              // Windows may wake a timed wait a tick early against steady_clock
 constexpr uint32_t kWaitMask = ks::kHandleWaitMask;
 constexpr uint64_t kEntryAddr = 0x7100010000ull;   // guest address of the thread entry trampoline (a host function, never run as code)
-constexpr uint64_t kStackTop = 0x7C00100000ull;    // fake guest stack top; the host functions never touch the guest stack
 
 double ms_since(Clock::time_point t0) { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -156,7 +155,7 @@ uint32_t guest_create(int prio, int core, std::function<void()> body) {
     ks::ThreadParams p;
     p.entry = kEntryAddr;
     p.arg = addr_of(g_bodies.back().get());
-    p.stack_top = kStackTop;
+    p.stack_top = nxrt::mem::layout().stack_base + 0x100000;  // fake guest stack; never touched by host functions
     p.prio = prio;
     p.core = core;
     p.name = "guest";

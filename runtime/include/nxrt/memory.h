@@ -13,7 +13,7 @@
 
 namespace nxrt::mem {
 
-// ---- address-space layout (documented constants; every value is above what a Windows process with HIGHENTROPYVA off uses) ----
+// ---- fixed windows and default internal-region locations ----
 constexpr uint64_t kMainBase = 0x7100000000ull;     // main module image (the game): its lifted address, identity mapped
 constexpr uint64_t kRemoteBase = 0x7200000000ull;   // Switch 2 remote region (svcGetInfo 29/30): reserved address space
 constexpr uint64_t kRemoteSize = 0x100000000ull;   // 4 GiB
@@ -24,18 +24,31 @@ constexpr uint64_t kHeapBase = 0x7800000000ull;     // primary view of the heap 
 constexpr uint64_t kHeapMax = 0x300000000ull;       // 12 GiB for the heap view (Switch 2 applications use 8+ GiB)
 constexpr uint64_t kAliasBase = 0x6000000000ull;    // views of heap pages made on request (pools, shared memory, MapMemory)
 constexpr uint64_t kAliasSize = 0x200000000ull;     // 8 GiB
-constexpr uint64_t kStackBase = 0x7C00000000ull;    // guest thread stacks handed out by the runtime
+constexpr uint64_t kStackBase = 0x7C00000000ull;    // default only; consumers must use layout().stack_base
 constexpr uint64_t kStackSize = 0x100000000ull;
-constexpr uint64_t kKernelBase = 0x7E00000000ull;   // TLS regions, main-thread stack, kernel-owned memory
+constexpr uint64_t kKernelBase = 0x7E00000000ull;   // default only; consumers must use layout().kernel_base
 constexpr uint64_t kKernelSize = 0x100000000ull;
 constexpr uint64_t kPage = 0x1000;
 constexpr uint64_t kAllocGranularity = 0x10000;     // views of a section start at multiples of 64 KiB
+constexpr uint64_t kGuestVaEnd = 0x8000000000ull;   // exclusive 39-bit guest address-space limit
+
+struct Layout {
+    uint64_t stack_base = kStackBase;
+    uint64_t kernel_base = kKernelBase;
+    bool contains_internal(uint64_t addr) const {
+        return (addr >= stack_base && addr - stack_base < kStackSize) ||
+               (addr >= kernel_base && addr - kernel_base < kKernelSize);
+    }
+};
+// Published only after successful init; immutable until successful shutdown. Uninitialized state returns defaults.
+// Windows keeps the defaults. POSIX may select full-sized internal regions; exact application mappings never relocate.
+Layout layout();
 
 enum class Prot { None, R, RW, RX, RWX };
 
 struct Config {
     uint64_t heap_reserve = 0;        // 0 = configured default on Windows; experimental Android backend: kHeapMax
-    bool reserve_regions = true;      // reserve the stack and kernel regions (heap view is made by heap_create)
+    bool reserve_regions = true;      // select/reserve full stack + kernel; false keeps defaults without reserving them
 };
 
 bool init(const Config& cfg = {});    // idempotent; reserves stack + kernel regions, creates nothing else

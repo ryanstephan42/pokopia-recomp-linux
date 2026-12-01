@@ -93,7 +93,7 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
         }
         case 12: out = kAslrRegionAddress; return kernel::kOk;                // AslrRegionAddress
         case 13: out = kAslrRegionSize; return kernel::kOk;                   // AslrRegionSize
-        case 14: out = mem::kStackBase; return kernel::kOk;                   // StackRegionAddress
+        case 14: out = mem::layout().stack_base; return kernel::kOk;        // StackRegionAddress
         case 15: out = mem::kStackSize; return kernel::kOk;                   // StackRegionSize
         case 16:                                                              // SystemResourceSizeTotal: main.npdm (title profile)
             // nn::os enables its virtual address memory manager (VAMM, AllocateAddressRegion) when this is non-zero, and titles that

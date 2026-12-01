@@ -135,7 +135,7 @@ NXTEST(info_aslr_and_stack_regions) {
     CHECK_EQ(r.x1, 0x7FF8000000ull);
     r = call(kSvcGetInfo, 14);
     CHECK_EQ(r.rc, 0u);
-    CHECK_EQ(r.x1, nxrt::mem::kStackBase);
+    CHECK_EQ(r.x1, nxrt::mem::layout().stack_base);
     r = call(kSvcGetInfo, 15);
     CHECK_EQ(r.rc, 0u);
     CHECK_EQ(r.x1, nxrt::mem::kStackSize);

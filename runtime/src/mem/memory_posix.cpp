@@ -20,10 +20,13 @@ namespace nxrt::mem {
 namespace {
 
 constexpr const char* kTag = "mem";
-constexpr uint64_t kVmEnd = 0x8000000000ull;
+constexpr uint64_t kVmEnd = kGuestVaEnd;
+// Keep fallback regions in the existing guest-pointer envelope, below all fixed module/HLE/heap/alias windows.
+constexpr uint64_t kInternalBegin = 0x1000000000ull, kInternalEnd = kAliasBase;
 // Older kernels may ignore this flag: map_exact also verifies the returned address.
 constexpr int kFixedNoReplace = 0x100000;
-enum class Kind { Fixed, Heap, Alias, Private };
+enum class Kind { Fixed, Internal, Heap, Alias, Private };
+bool anonymous(Kind kind) { return kind == Kind::Fixed || kind == Kind::Internal; }
 struct Page {
     bool committed = false;
     Prot prot = Prot::None;
@@ -47,6 +50,7 @@ std::map<uint64_t, Mapping> g_maps;
 std::map<uint64_t, VmInfo> g_vm;
 bool g_inited = false, g_poisoned = false;
 uint64_t g_default_heap = 0, g_heap_size = 0, g_committed = 0, g_kernel_next = kKernelBase;
+Layout g_layout;
 int g_fd = -1;
 std::vector<bool> g_backed, g_counted;
 
@@ -121,11 +125,18 @@ void* map_exact(uint64_t at, uint64_t size, int flags, int fd = -1, uint64_t off
                 static_cast<unsigned long long>(at), static_cast<unsigned long long>(size),
                 std::strerror(error), error);
         if (error == EEXIST) log_overlaps(at, size);
+        errno = error;
         return nullptr;
     }
     if (address(p) != at) {
-        if (munmap(p, size)) os_fail("munmap refused non-fixed result");
+        if (munmap(p, size)) {
+            os_fail("munmap refused non-fixed result; retained for shutdown");
+            g_maps.emplace(address(p), Mapping{size, Kind::Fixed, 0, Prot::None,
+                                                std::vector<Page>(size / host_page())});
+            g_poisoned = true;
+        }
         fail("mmap fixed", "kernel did not honor the requested address; existing mappings were not replaced");
+        errno = ENOTSUP;
         return nullptr;
     }
     return p;
@@ -198,14 +209,63 @@ bool apply(std::vector<Change>& changes, bool discard = false) {
     return true;
 }
 
-bool reserve_locked(uint64_t addr, uint64_t size) {
+bool reserve_locked(uint64_t addr, uint64_t size, Kind kind = Kind::Fixed) {
     uint64_t start = 0, end = 0;
     if (!addr || !size || addr % kAllocGranularity || !span(addr, size, start, end))
         return fail("reserve_fixed", "nonempty 64 KiB-aligned address and host-aligned guest span required");
     if (!map_exact(addr, end - start, MAP_PRIVATE | MAP_ANONYMOUS)) return false;
-    g_maps.emplace(addr, Mapping{end - start, Kind::Fixed, 0, Prot::RW,
+    g_maps.emplace(addr, Mapping{end - start, kind, 0, Prot::RW,
                                 std::vector<Page>((end - start) / host_page())});
     return true;
+}
+
+uint64_t select_region(uint64_t preferred, uint64_t size) {
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        FILE* maps = std::fopen("/proc/self/maps", "r");
+        if (!maps) { os_fail("open own-process maps for region selection"); return 0; }
+        std::vector<std::pair<uint64_t, uint64_t>> occupied;
+        char line[2048];
+        bool preferred_free = true;
+        while (std::fgets(line, sizeof line, maps)) {
+            unsigned long long first = 0, last = 0;
+            if (std::sscanf(line, "%llx-%llx", &first, &last) != 2 || last <= first) {
+                fail("region selection", "invalid own-process mapping metadata");
+                std::fclose(maps);
+                return 0;
+            }
+            if (first < preferred + size && last > preferred) preferred_free = false;
+            if (first < kInternalEnd && last > kInternalBegin)
+                occupied.emplace_back(std::max<uint64_t>(first, kInternalBegin),
+                                      std::min<uint64_t>(last, kInternalEnd));
+            // A long mapping label must not make its continuation look like a new VMA.
+            while (!std::strchr(line, '\n') && !std::feof(maps))
+                if (!std::fgets(line, sizeof line, maps)) break;
+        }
+        const bool read_failed = std::ferror(maps);
+        if (read_failed) os_fail("read own-process maps for region selection");
+        std::fclose(maps);
+        if (read_failed) return 0;
+        uint64_t candidate = preferred_free ? preferred : 0;
+        if (!candidate) {
+            std::sort(occupied.begin(), occupied.end());
+            uint64_t end = kInternalEnd;
+            for (auto it = occupied.rbegin(); it != occupied.rend(); ++it) {
+                if (it->second < end && size <= end - it->second) {
+                    const uint64_t at = (end - size) & ~(kAllocGranularity - 1);
+                    if (at >= it->second) { candidate = at; break; }
+                }
+                end = std::min(end, it->first);
+            }
+            if (!candidate && size <= end - kInternalBegin)
+                candidate = (end - size) & ~(kAllocGranularity - 1);
+        }
+        if (!candidate) { fail("region selection", "no complete internal region fits inside guest VA policy"); return 0; }
+        if (reserve_locked(candidate, size, Kind::Internal)) return candidate;
+        if (errno != EEXIST || g_poisoned) return 0;
+        // The snapshot is advisory; only the non-replacing mmap owns the range. Retry a racing collision.
+    }
+    fail("region selection", "repeated mapping races; no layout published");
+    return 0;
 }
 
 bool commit_locked(uint64_t addr, uint64_t size, Prot p) {
@@ -215,13 +275,13 @@ bool commit_locked(uint64_t addr, uint64_t size, Prot p) {
     Mapping* target = containing(start, end, base);
     if (!target) return fail("commit", "range is not inside one owned mapping");
     std::vector<Change> changes;
-    if (target->kind == Kind::Fixed) {
+    if (anonymous(target->kind)) {
         changes.push_back({base, (start - base) / host_page(), (end - base) / host_page(), {true, p}, {}});
     } else {
         const uint64_t section_start = target->offset + start - base;
         const uint64_t section_end = section_start + end - start;
         for (const auto& [view, m] : g_maps) {
-            if (m.kind == Kind::Fixed) continue;
+            if (anonymous(m.kind)) continue;
             const uint64_t first = std::max(section_start, m.offset);
             const uint64_t limit = std::min(section_end, m.offset + m.size);
             for (uint64_t off = first; off < limit; off += host_page()) {
@@ -319,18 +379,26 @@ bool init(const Config& cfg) {
     if (!span(kKernelBase, kKernelSize, start, end)) return false;
     const uint64_t heap = cfg.heap_reserve ? cfg.heap_reserve : kHeapMax;
     if (heap > kHeapMax) return fail("init", "configured heap exceeds the guest heap region");
+    Layout selected;
     if (cfg.reserve_regions) {
-        if (!reserve_locked(kStackBase, kStackSize)) return false;
-        if (!reserve_locked(kKernelBase, kKernelSize)) {
-            if (!unmap_locked(kStackBase, Kind::Fixed)) g_poisoned = true;
+        selected.stack_base = select_region(kStackBase, kStackSize);
+        if (!selected.stack_base) return false;
+        selected.kernel_base = select_region(kKernelBase, kKernelSize);
+        if (!selected.kernel_base) {
+            if (!unmap_locked(selected.stack_base, Kind::Internal)) g_poisoned = true;
             return false;
         }
     }
+    g_layout = selected;
     g_default_heap = round_up(heap, kAllocGranularity);
-    g_kernel_next = kKernelBase;
+    g_kernel_next = selected.kernel_base;
     g_inited = true;
     NXLOG_I(kTag, "POSIX memory initialized: host page %llu, guest page %llu; sub-host-page changes are rejected",
             static_cast<unsigned long long>(host_page()), static_cast<unsigned long long>(kPage));
+    NXLOG_I(kTag, "selected full regions: stack=0x%llx length=0x%llx; kernel=0x%llx length=0x%llx; reserved=%d",
+            static_cast<unsigned long long>(g_layout.stack_base), static_cast<unsigned long long>(kStackSize),
+            static_cast<unsigned long long>(g_layout.kernel_base), static_cast<unsigned long long>(kKernelSize),
+            cfg.reserve_regions);
     return true;
 }
 
@@ -351,9 +419,11 @@ void shutdown() {
     g_counted.clear();
     g_vm.clear();
     g_kernel_next = kKernelBase;
+    g_layout = {};
     g_inited = g_poisoned = false;
 }
 bool initialised() { std::lock_guard lock(g_mutex); return g_inited; }
+Layout layout() { std::lock_guard lock(g_mutex); return g_layout; }
 
 bool reserve_fixed(uint64_t addr, uint64_t size, const char* tag) {
     std::lock_guard lock(g_mutex);
@@ -374,7 +444,7 @@ bool decommit(uint64_t addr, uint64_t size) {
     if (!span(addr, size, start, end)) return false;
     if (start == end) return true;
     Mapping* m = containing(start, end, base);
-    if (!m || m->kind != Kind::Fixed) return fail("decommit", "requires an owned anonymous reservation; use heap_decommit for heap");
+    if (!m || !anonymous(m->kind)) return fail("decommit", "requires an owned anonymous reservation; use heap_decommit for heap");
     std::vector<Change> changes{{base, (start - base) / host_page(), (end - base) / host_page(), {}, {}}};
     return apply(changes, true);
 }
@@ -417,7 +487,7 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     if (size > kKernelSize || align > kKernelSize) { fail("alloc_kernel", "size or alignment exceeds region"); return 0; }
     size = round_up(size, host_page());
     const uint64_t at = round_up(g_kernel_next, align);
-    if (at > kKernelBase + kKernelSize || size > kKernelBase + kKernelSize - at) {
+    if (at > g_layout.kernel_base + kKernelSize || size > g_layout.kernel_base + kKernelSize - at) {
         fail("alloc_kernel", "kernel region exhausted");
         return 0;
     }

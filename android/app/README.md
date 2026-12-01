@@ -8,7 +8,7 @@ The handwritten AArch64 guest builds the existing independent `tipc_request` fix
 type 17, two raw words, service name `set:sys`. The **production ELF loader** maps the built-in synthetic ELF at
 `0x7100000000`, protects its segments and reads its real PT_TLS template. The real NxModule registry registers its
 lifted functions; `thread_create` initializes TLS from that template and `thread_start` enters the real dispatcher.
-The guest saves its frame on the fixed guest stack and calls a named synthetic HLE callback through production
+The guest saves its frame on the selected guest stack and calls a named synthetic HLE callback through production
 `call_indirect`/HLE dispatch. That callback checks the real diagnostic registry, blocks in `wait_for_address`, wakes
 via `signal_to_address`, and calls unchanged `nxrt::hipc::parse`. It is not an OS service implementation.
 
@@ -82,13 +82,22 @@ No full-game startup, saved-world gameplay, native ARM64 hardware runtime-core b
 The full runtime CMake remains Windows-only; `android/core` is the explicit experimental subset. The prior pool-backed
 fixture's ASan result is not claimed for this real fixed-address layout. Stop at this runtime-core app boot milestone.
 
-## Physical-phone startup diagnosis
+## Physical-phone startup diagnosis and selected layout
 
-The v0.3 diagnostic APK was tested natively over authorized USB on Samsung SM-S947U / QTI SM8850,
-Android 17/API37, with 4 KiB app pages and enforcing SELinux (`untrusted_app_34`).
-The unchanged fixed-layout policy fails reproducibly: the full 4 GiB stack reservation at `0x7c00000000`
-overlaps the app's own `[anon:scudo:primary_reserve]` / `[anon:scudo:primary]` mappings. `MAP_FIXED_NOREPLACE`
-returns `EEXIST` without clobbering them. No memfd heap, module or worker result was reached on the phone.
+Native USB checks use Samsung SM-S947U / QTI SM8850, Android 17/API37, 4 KiB app pages and enforcing SELinux
+(`untrusted_app_34`). The v0.3 APK established that the default 4 GiB stack at `0x7c00000000` intersects Scudo.
+The v0.4 APK checks the mandatory fixed windows first, instead of treating a tiny heap as full-layout compatibility.
+It maps the real synthetic module at `0x7100000000` through the production loader, then tries to hold the full
+12 GiB heap and 8 GiB alias VA windows, the remote region and a 64 KiB SDK-base reservation alongside the complete
+selected stack/kernel regions. Those capacity reservations are uncommitted VA, not that much physical RAM.
+After a successful check, the heap/alias capacity reservations are released and the actual memfd probe heap is
+still only **64 KiB**. Replacement mappings remain exact/non-clobbering: a race fails explicitly.
+
+**The mandatory heap window fails on the phone**, before selection: `[0x7800000000,0x7b00000000)` overlaps ART's
+`[anon:dalvik-linear-alloc shadow map]` / `[anon:dalvik-LinearAlloc]` at `0x7a40000000..0x7ac0000000`, plus the
+app's native-library mappings. Three distinct app processes and Activity recreation all return `EEXIST`.
+Alias capacity, selected stack/kernel, loader linking, memfd creation and guest work are not reached on the phone.
+Native JNI execution and initial ELF mapping succeed; this is neither guest boot nor a RAM/SELinux denial.
 
 Failure logs now include the requested address/length and at most 16 relevant own-process overlapping VMAs
 (range, permissions, offset, basename/anonymous label only), never memory bytes or a general maps dump.
@@ -98,11 +107,15 @@ under the phone's theme. It removes the action bar and applies system-bar/cutout
 confirmed the earlier report was partly hidden under the header, and the final foreground screenshot shows the failure
 and app page/domain text. No phone display settings or hardware-rendering policy is changed.
 
-This cannot be fixed by privately moving a backend mapping: public `kStackBase`/`kKernelBase` constants define the
-address contract, stack `GetInfo` reports them, memory SVCs validate them, and callers commit explicit guest addresses.
-The thread creation API accepts a stack pointer and receives allocated TLS pointers, but those local flexibilities
-are not a negotiated runtime address-space layout. A follow-up design must replace relevant constant consumers with
-a shared runtime layout and reserve full-sized disjoint regions safely within guest address-space constraints,
-while preserving module/lifter fixed addresses and heap/alias coherence. Kernel/heap/module conflicts after that are
-not yet tested. No magic replacement addresses, reduced reservations, allocator/security changes or destructive
-fixed mappings are used. Windows allocation behavior remains unchanged.
+`mem::layout()` is the single published stack/kernel layout. POSIX first tries the defaults, otherwise reserves
+complete 4 GiB regions in actual own-process holes inside the supported guest VA, below the fixed windows.
+Non-replacing mmap arbitrates snapshot races, with bounded retries; partial initialization rolls back without
+publishing a layout. Internal reservations are distinct from application-requested exact mappings.
+Allocator bounds, SVC stack reporting/validation, map exclusions and pointer consumers use the selected layout.
+It remains stable until shutdown; Windows retains its defaults and Ctx ABI is unchanged.
+
+Forced-collision selection, exhaustion/rollback, exact-map refusal and cleanup/reinitialization pass on the host,
+as does the integrated guest boot. **Selected-layout execution is not phone-validated**, because the mandatory heap
+preflight fails first. Windows-only SVC/game consumers are migrated but not part of the Android core build.
+Changing internal regions cannot repair an occupied fixed heap window. Stop at this architecture limit:
+no heap relocation, smaller required capacities, address translation, ASLR/Scudo changes or destructive fixed mappings.

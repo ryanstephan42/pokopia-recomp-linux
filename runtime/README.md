@@ -73,10 +73,17 @@ Address space (`include/nxrt/memory.h`):
 | Main module image (`kMainBase`) | 0x7100000000 | per module, at its lifted address |
 | HLE thunks (`kHleBase`) | 0x7400000000 | 0x1000000 (16 MiB) |
 | SDK modules (`kSdkBase`) | 0x7500000000 | per module |
-| Heap view (`kHeapBase`) | 0x7800000000 | 0x200000000 (8 GiB maximum) |
-| Alias views (`kAliasBase`) | 0x7A00000000 | 0x200000000 (8 GiB) |
-| Guest thread stacks (`kStackBase`) | 0x7C00000000 | 0x100000000 (4 GiB) |
-| Kernel region (`kKernelBase`) | 0x7E00000000 | 0x100000000 (4 GiB) |
+| Heap view (`kHeapBase`) | 0x7800000000 | 0x300000000 (12 GiB maximum) |
+| Alias views (`kAliasBase`) | 0x6000000000 | 0x200000000 (8 GiB) |
+| Guest thread stacks (`layout().stack_base`) | 0x7C00000000 default | 0x100000000 (4 GiB) |
+| Kernel region (`layout().kernel_base`) | 0x7E00000000 default | 0x100000000 (4 GiB) |
+
+Windows retains the default stack/kernel locations. The experimental POSIX backend selects complete internal
+regions non-destructively when the defaults are occupied, below the fixed windows and within 39-bit guest VA.
+`mem::layout()` is published only on successful initialization and stays stable until shutdown; callers must not
+use `kStackBase`/`kKernelBase` as the active bases. Images, heap and alias addresses remain fixed.
+The Android phone's full fixed heap window collides with ART; selected internal regions alone do not enable boot
+(see `android/app/README.md`).
 
 ## Configuration
 

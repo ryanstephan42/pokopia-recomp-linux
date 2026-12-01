@@ -74,7 +74,7 @@ uint64_t heap_now() { return mem::heap_exists() ? g_heap_cur : 0; }  // call wit
 bool within(uint64_t addr, uint64_t size, uint64_t base, uint64_t len) {
     return size <= len && addr >= base && addr - base <= len - size;
 }
-bool in_stack(uint64_t addr, uint64_t size) { return within(addr, size, mem::kStackBase, mem::kStackSize); }
+bool in_stack(uint64_t addr, uint64_t size) { return within(addr, size, mem::layout().stack_base, mem::kStackSize); }
 bool in_heap(uint64_t addr, uint64_t size, uint64_t heap) { return within(addr, size, mem::kHeapBase, heap); }
 // Every block of [addr, addr + size) is a module's .data/.bss (CodeData or AliasCodeData): states the kernel lets a process reprotect
 // (mesosphere: KMemoryState_FlagCanReprotect; the SDK's rtld makes each module's RELRO read-only with SetMemoryPermission).
@@ -93,10 +93,13 @@ bool all_code_data(uint64_t addr, uint64_t size) {
 // (svc_info.cpp: 0x8000000 + 0x7FF8000000). The SDK picks random free addresses in it (StackGuardManager::MapAtRandomAddress) and retries
 // on a refusal, so any address the host can give out exactly is accepted.
 constexpr uint64_t kMapRegionBase = 0x0008000000ull, kMapRegionSize = 0x7FF8000000ull;
-// The guest layout owns [kMainBase, kKernelBase + kKernelSize) (images, HLE thunks, heap view, stacks, kernel region): only the alias
-// region of that span and everything below the main image is open for map calls.
+// Keep fixed image/HLE/heap windows closed, and exclude internal regions even when selected below the main image.
 bool in_map_region(uint64_t addr, uint64_t size) {
-    return within(addr, size, kMapRegionBase, mem::kMainBase - kMapRegionBase) || within(addr, size, mem::kAliasBase, mem::kAliasSize);
+    if (!within(addr, size, kMapRegionBase, mem::kMainBase - kMapRegionBase) &&
+        !within(addr, size, mem::kAliasBase, mem::kAliasSize)) return false;
+    const auto selected = mem::layout();
+    return !(addr < selected.stack_base + mem::kStackSize && selected.stack_base < addr + size) &&
+           !(addr < selected.kernel_base + mem::kKernelSize && selected.kernel_base < addr + size);
 }
 
 std::map<uint64_t, uint64_t> g_reserve_base;   // window address -> base of its host reservation (differs when addr is not 64 KiB aligned)

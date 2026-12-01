@@ -85,7 +85,7 @@ and has 16 KiB-aligned ELF load segments. No device was selected or accessed.
 
 `nxrt_posix_memory` compiles `runtime/src/mem/memory_posix.cpp`, an alternative
 implementation of `runtime/include/nxrt/memory.h`. Windows continues to use its
-unchanged `memory.cpp`; the new implementation is empty when compiled on Windows.
+`memory.cpp` with its existing fixed defaults; the new implementation is empty when compiled on Windows.
 The full runtime's Windows-only build guard has **not** been removed. The probe
 links a standalone stderr adapter for the runtime's logging API, not the Windows
 logger, configuration, gauges or write-watch implementation.
@@ -107,7 +107,12 @@ The backend uses:
 
 - Non-replacing `mmap` fixed reservations with returned-address verification,
   including on older kernels that ignore `MAP_FIXED_NOREPLACE`. It never uses
-  destructive `MAP_FIXED` or substitutes a different guest address.
+  destructive `MAP_FIXED` or substitutes a different application-requested guest address.
+- One `mem::layout()` for internal stack/kernel bases. POSIX keeps defaults when available, otherwise chooses
+  full 4 GiB regions in own-process holes inside guest VA below the fixed windows. Selection retries racing
+  collisions non-destructively, rolls back partial failures and publishes only a completed layout.
+  Caller-requested exact mappings do not relocate, and cannot release an internal reservation.
+  The selected layout is stable until shutdown; Windows retains its defaults.
 - `mprotect` for commitment/protection, and `MADV_DONTNEED` for anonymous
   decommit (recommit reads zeros). Range validation precedes changes; failures
   trigger protection rollback. A failed rollback poisons the backend until
@@ -122,7 +127,9 @@ The backend uses:
   pages. Guest VM metadata still describes guest-sized ranges, not new OS mappings.
 
 Verified on 2026-12-01: seven memory test groups pass on the 4 KiB Linux host and
-in the NDK-built static-Bionic ARM64 executable under QEMU. Tests use actual
+in the earlier NDK-built static-Bionic ARM64 executable under QEMU. The updated host suite has eight groups,
+including forced default collisions, full-region selection, exhaustion/rollback and reinitialization.
+The selected-layout change has not been rerun under QEMU. Tests use actual
 read/write faults, reject overlapping/foreign mappings without clobbering them,
 check anonymous discard, heap/alias/private-view coherence and cleanup, init
 rollback, range overflow, alignment, and kernel allocation. Main/SDK/remote,
@@ -156,11 +163,13 @@ diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias 
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 
-The first native physical-phone check is **blocked**, despite the emulator result: on SM-S947U / Android 17,
-the complete 4 GiB stack region at `0x7c00000000` collides with the app's Scudo allocator VMAs.
-The v0.3 APK reports exact non-clobbering failure metadata and visible diagnostics; see the app README.
-A shared runtime-layout design is needed before relocating public fixed regions safely. This is not a memfd or
-SELinux denial, nor evidence that kernel/heap/module mapping would succeed afterward.
+The native physical-phone check is **blocked**, despite the emulator result. On SM-S947U / Android 17,
+v0.3 found the default stack colliding with Scudo. V0.4's full mandatory fixed-window preflight finds the
+12 GiB heap `[0x7800000000,0x7b00000000)` occupied by ART LinearAlloc/shadow and native-library mappings,
+consistently across three processes and Activity recreation. The real synthetic ELF maps at its required address,
+but selected stack/kernel initialization, memfd heap, linking and guest work are not reached.
+Host-selected regions alone cannot resolve the fixed heap contract. This is a VA collision, not a physical-RAM
+budget or SELinux denial; no heap relocation, reduced capacity or address translation is attempted.
 
 | Area | Source evidence and required work |
 |---|---|

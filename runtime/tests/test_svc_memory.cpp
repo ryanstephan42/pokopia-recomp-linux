@@ -242,7 +242,7 @@ NXTEST(map_unmap_round_trip) {
     setup();
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     const uint64_t src = mem::kHeapBase;
-    const uint64_t dst = mem::kStackBase + 0x10000;
+    const uint64_t dst = mem::layout().stack_base + 0x10000;
     for (uint32_t i = 0; i < 16; i++) word_at(src)[i] = 0xA0000000u + i;
 
     Call r = svc(0x04, dst, src, 2 * kPg);
@@ -272,7 +272,7 @@ NXTEST(unmap_restores_code_data_source) {
     setup();
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     const uint64_t src = mem::kHeapBase + kMiB;
-    const uint64_t dst = mem::kStackBase + 0x40000;
+    const uint64_t dst = mem::layout().stack_base + 0x40000;
     mem::vm_set(src, 2 * kPg, mem::kMemCodeData, 3);
     CHECK_EQ(query(src).type, uint32_t(mem::kMemCodeData));
     CHECK_EQ(svc(0x04, dst, src, 2 * kPg).rc, 0u);
@@ -290,11 +290,11 @@ NXTEST(map_memory_errors) {
     setup();
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     const uint64_t src = mem::kHeapBase;
-    const uint64_t dst = mem::kStackBase;
+    const uint64_t dst = mem::layout().stack_base;
     CHECK_EQ(svc(0x04, mem::kHeapBase + kMiB, src, kPg).rc, kRcD401);            // destination not in the stack region
-    CHECK_EQ(svc(0x04, dst, mem::kStackBase, kPg).rc, kRcD401);                  // source not in the heap
+    CHECK_EQ(svc(0x04, dst, mem::layout().stack_base, kPg).rc, kRcD401);         // source not in the heap
     CHECK_EQ(svc(0x04, dst, mem::kHeapBase + 4 * kMiB, kPg).rc, kRcD401);        // source beyond the heap
-    CHECK_EQ(svc(0x04, mem::kStackBase + mem::kStackSize, src, kPg).rc, kRcD401);  // destination past the stack region
+    CHECK_EQ(svc(0x04, mem::layout().stack_base + mem::kStackSize, src, kPg).rc, kRcD401);  // destination past the stack region
     CHECK_EQ(svc(0x04, dst + 1, src, kPg).rc, kRcCc01);
     CHECK_EQ(svc(0x04, dst, src, 0).rc, kRcCa01);
     CHECK_EQ(svc(0x04, dst, src, 0x800).rc, kRcCa01);
@@ -307,11 +307,11 @@ NXTEST(map_partial_unmap_and_unknown_pair) {
     setup();
     CHECK_EQ(svc(0x01, 0, 2 * kMiB).rc, 0u);
     const uint64_t src = mem::kHeapBase;
-    const uint64_t dst = mem::kStackBase + 0x20000;
+    const uint64_t dst = mem::layout().stack_base + 0x20000;
     CHECK_EQ(svc(0x04, dst, src, 2 * kPg).rc, 0u);
 
     // No mapping of this pair: an unknown pair, and a middle piece that is neither a prefix nor a suffix.
-    CHECK_EQ(svc(0x05, mem::kStackBase + 0x80000, mem::kHeapBase + 0x10000, kPg).rc, kRcD401);
+    CHECK_EQ(svc(0x05, mem::layout().stack_base + 0x80000, mem::kHeapBase + 0x10000, kPg).rc, kRcD401);
     CHECK_EQ(svc(0x05, dst + kPg, src, kPg).rc, kRcD401);
 
     // The last page first (suffix), then the first page (prefix). The record shrinks each time.

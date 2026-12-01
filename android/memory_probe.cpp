@@ -177,23 +177,61 @@ bool heap_aliases() {
 }
 
 bool init_and_kernel() {
-    REQUIRE(mem::reserve_fixed(mem::kKernelBase, kGr, "init collision"));
+    REQUIRE(mem::reserve_fixed(mem::kStackBase, kGr, "default stack collision"));
+    REQUIRE(mem::reserve_fixed(mem::kKernelBase, kGr, "default kernel collision"));
     REQUIRE(mem::commit(mem::kKernelBase, host_page));
     byte(mem::kKernelBase) = 0x58;
-    REQUIRE(!mem::init({4 * kGr, true}));
-    REQUIRE(!mem::initialised() && byte(mem::kKernelBase) == 0x58);
-    REQUIRE(mem::reserve_fixed(mem::kStackBase, kGr, "init rolled stack reservation back"));
-    mem::shutdown();
     REQUIRE(mem::init({4 * kGr, true}) && mem::init());
+    const auto selected = mem::layout();
+    REQUIRE(selected.stack_base != mem::kStackBase && selected.kernel_base != mem::kKernelBase);
+    REQUIRE(selected.stack_base + mem::kStackSize <= mem::kAliasBase &&
+            selected.kernel_base + mem::kKernelSize <= mem::kAliasBase);
+    REQUIRE(selected.stack_base + mem::kStackSize <= selected.kernel_base ||
+            selected.kernel_base + mem::kKernelSize <= selected.stack_base);
+    REQUIRE(byte(mem::kKernelBase) == 0x58);
+    REQUIRE(mem::layout().stack_base == selected.stack_base && mem::layout().kernel_base == selected.kernel_base);
+    REQUIRE(!mem::reserve_fixed(selected.stack_base, kGr, "exact mapping does not relocate"));
+    REQUIRE(!mem::release_fixed(selected.stack_base));  // app-owned exact mappings cannot release internal regions
+    REQUIRE(mem::commit(selected.stack_base + mem::kStackSize - host_page, host_page));
+    byte(selected.stack_base + mem::kStackSize - host_page) = 0x7c;
     const uint64_t first = mem::alloc_kernel(1);
     const uint64_t second = mem::alloc_kernel(host_page + 1, kGr);
-    REQUIRE(first == mem::kKernelBase && second > first && second % kGr == 0);
+    REQUIRE(first == selected.kernel_base && second > first && second % kGr == 0);
     REQUIRE(mem::is_mapped(first, 1) && mem::is_mapped(second, host_page + 1));
     byte(first) = 0x69;
     REQUIRE(!mem::alloc_kernel(1, 3));
     REQUIRE(!mem::alloc_kernel(std::numeric_limits<uint64_t>::max()));
     REQUIRE(!mem::alloc_kernel(1, 1ull << 63));
     REQUIRE(byte(first) == 0x69);
+    mem::shutdown();
+    REQUIRE(mem::layout().stack_base == mem::kStackBase && mem::layout().kernel_base == mem::kKernelBase);
+    REQUIRE(mem::reserve_fixed(selected.stack_base, mem::kStackSize, "selected stack cleanup"));
+    REQUIRE(mem::reserve_fixed(selected.kernel_base, mem::kKernelSize, "selected kernel cleanup"));
+    mem::shutdown();
+    REQUIRE(mem::init());
+    REQUIRE(mem::layout().stack_base == mem::kStackBase && mem::layout().kernel_base == mem::kKernelBase);
+    return true;
+}
+
+bool selection_failure_rollback() {
+    // Occupy the entire fallback search domain without committing physical pages.
+    constexpr uint64_t begin = 0x1000000000ull, size = mem::kAliasBase - begin;
+    void* blocker = mmap(reinterpret_cast<void*>(begin), size, PROT_NONE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | 0x100000, -1, 0);  // MAP_FIXED_NOREPLACE
+    REQUIRE(blocker != MAP_FAILED);
+    if (reinterpret_cast<uintptr_t>(blocker) != begin) {
+        munmap(blocker, size);
+        REQUIRE(false);
+    }
+    const bool blocked_kernel = mem::reserve_fixed(mem::kKernelBase, kGr, "kernel selection exhausted");
+    const bool failed = blocked_kernel && !mem::init();
+    const bool unpublished = !mem::initialised() && mem::layout().stack_base == mem::kStackBase &&
+                             mem::layout().kernel_base == mem::kKernelBase;
+    const bool rolled_back = failed && mem::reserve_fixed(mem::kStackBase, kGr, "partial stack rolled back");
+    const int released = munmap(blocker, size);
+    REQUIRE(failed && unpublished && rolled_back && released == 0);
+    mem::shutdown();
+    REQUIRE(mem::init());  // a failed attempt must not poison later initialization
     return true;
 }
 
@@ -260,7 +298,8 @@ int main() {
         {"fixed reservation, protection, discard and bounds", fixed_mappings},
         {"foreign-mapping collision without clobber", external_collision},
         {"coherent heap, aliases and private views", heap_aliases},
-        {"fixed stack/kernel regions and init rollback", init_and_kernel},
+        {"selected full stack/kernel, exact collisions and reinitialization", init_and_kernel},
+        {"selection exhaustion and partial-init rollback", selection_failure_rollback},
         {"heap collision and Horizon VM metadata", heap_collision_and_vm},
         {"full declared address-space layout", full_address_layout},
         {"4 KiB/16 KiB checked-span policy", page_policy},

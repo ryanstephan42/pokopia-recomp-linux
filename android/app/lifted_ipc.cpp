@@ -73,6 +73,7 @@ bool run_lifted_ipc(std::string& report) {
     }
     std::snprintf(identity, sizeof identity, "app page=%ld; SELinux=%s", sysconf(_SC_PAGESIZE), domain);
     NXLOG_I("synthetic", "%s", identity);
+    std::string memory_evidence;
     const auto finish = [&](bool ok, const std::string& text) {
         k::kernel_reset();
         if (k::thread_count_running()) nxrt::trap("runtime core cleanup has a live worker", 0);
@@ -86,19 +87,37 @@ bool run_lifted_ipc(std::string& report) {
             return false;
         }
         nxrt::log_shutdown();
-        report = (ok ? "PASS: " : "FAIL: ") + text + "\n" + identity;
+        report = (ok ? "PASS: " : "FAIL: ") + text + "\n" + memory_evidence + identity;
         return ok;
     };
     if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION)
         return finish(false, "generated-code ABI mismatch");
-    if (!mem::init() || !mem::heap_create(kSize) || !mem::heap_commit(0, kSize))
-        return finish(false, "real fixed-address / memfd heap initialization failed; see runtime log");
-    const uint64_t alias = mem::heap_alias(0, kSize);
-    if (alias != mem::kAliasBase || !mem::commit(mem::kStackBase, kSize))
-        return finish(false, "real shared heap alias or guest stack mapping failed");
     std::string err;
     auto* module = nxrt::module_load_memory(guest_image, sizeof guest_image, {"synthetic-core"}, &err);
     if (!module) return finish(false, "production ELF loader: " + err);
+    // Hold the complete fixed heap/alias capacities while choosing internal regions, not just the tiny probe views.
+    if (!mem::reserve_fixed(mem::kHeapBase, mem::kHeapMax, "full heap VA capacity") ||
+        !mem::reserve_fixed(mem::kAliasBase, mem::kAliasSize, "full alias VA capacity") ||
+        !mem::reserve_fixed(mem::kRemoteBase, mem::kRemoteSize, "remote VA") ||
+        !mem::reserve_fixed(mem::kSdkBase, kSize, "SDK base capacity"))
+        return finish(false, "mandatory exact guest windows unavailable; see runtime log");
+    if (!mem::init()) return finish(false, "full-sized internal region selection failed; see runtime log");
+    const auto selected = mem::layout();
+    char regions[256];
+    std::snprintf(regions, sizeof regions,
+                  "stack=0x%llx +4 GiB; kernel=0x%llx +4 GiB\n"
+                  "VA checked: heap 12 GiB + alias 8 GiB; probe heap 64 KiB\n",
+                  static_cast<unsigned long long>(selected.stack_base),
+                  static_cast<unsigned long long>(selected.kernel_base));
+    memory_evidence = regions;
+    NXLOG_I("synthetic", "%s", regions);
+    if (!mem::release_fixed(mem::kHeapBase) || !mem::release_fixed(mem::kAliasBase))
+        return finish(false, "fixed capacity-check reservation release failed");
+    if (!mem::heap_create(kSize) || !mem::heap_commit(0, kSize))
+        return finish(false, "real fixed-address / memfd heap initialization failed; see runtime log");
+    const uint64_t alias = mem::heap_alias(0, kSize);
+    if (alias != mem::kAliasBase || !mem::commit(selected.stack_base, kSize))
+        return finish(false, "real shared heap alias or guest stack mapping failed");
     if (!nxrt::module_link_all() || !module->linked() || !module->tls().present() ||
         nxrt::module_register_nxmodule(module, &nxmod_ipc) != size_t(nxmod_ipc.nfns) ||
         nxrt::nxmodule_by_name("ipc") != &nxmod_ipc)
@@ -111,7 +130,7 @@ bool run_lifted_ipc(std::string& report) {
     k::ThreadParams params;
     params.entry = module->entry();
     params.arg = mem::kHeapBase;
-    params.stack_top = mem::kStackBase + kSize;
+    params.stack_top = selected.stack_base + kSize;
     params.name = "synthetic-core";
     const uint32_t handle = k::thread_create(params);
     if (!handle || k::thread_start(handle) != k::kOk)
@@ -137,7 +156,7 @@ bool run_lifted_ipc(std::string& report) {
     if (!correct) return finish(false, "loaded lifted worker / TLS / shared alias / HIPC known-result mismatch");
     return finish(true, std::string("Android runtime-core synthetic boot\n") +
         "real ELF loader -> NxModule registry -> kernel worker -> production dispatch\n"
-        "fixed module/stack/TLS + memfd heap/shared alias; TLS result=42\n"
+        "fixed module + selected stack/TLS + memfd heap/alias; TLS result=42\n"
         "real wait/signal/exit/join + diagnostic registry + HIPC parse\n"
         "TIPC set:sys; bridge calls=1; guest result=0x600d"
         "\n\nNo game boot, OS service routing, graphics, audio or input. Unsupported SVC/EH paths are not emulated.");

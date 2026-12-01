@@ -194,7 +194,7 @@ NXTEST(alloc_kernel_aligned_committed_and_disjoint) {
         CHECK(p != 0);
         if (!p) break;
         CHECK_EQ(p % align, 0ull);
-        CHECK(p >= mem::kKernelBase && p + size <= mem::kKernelBase + mem::kKernelSize);
+        CHECK(p >= mem::layout().kernel_base && p + size <= mem::layout().kernel_base + mem::kKernelSize);
         CHECK(mem::is_mapped(p, size));
         CHECK(touch(p, true));
         got.emplace_back(p, align_up(size, kPg));
