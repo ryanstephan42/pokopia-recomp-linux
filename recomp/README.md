@@ -32,8 +32,37 @@ Python is `tools\.venv\Scripts\python.exe` at the repository root (3.13; package
 
 In a CMake build (the game, or an oracle), `cmake/NxRecomp.cmake` gives `nxrecomp_add_module(<target> INPUT <file> ...)`, which
 lifts as a build step and builds the result as a static library (flags: C++20, `-fno-strict-aliasing`, `-ffp-contract=off`,
-`-mcx16`, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
+`-mcx16` on x86-64 only, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
 `cmake --preset default`.
+
+### Synthetic host-portability check
+
+`tests/portable` assembles a handwritten AArch64 fixture, runs the actual module lifter/build helper, and links a runner
+that checks direct/indirect calls, integer NEON lanes, scalar FP, 128-bit exclusive pairs and LSE atomics. It requires host
+Clang/LLD, CMake/Ninja and Python with `requirements.txt`; no game files or runtime are used.
+
+```sh
+cmake -S recomp/tests/portable -B build/portable -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build build/portable
+ctest --test-dir build/portable --output-on-failure
+```
+
+For Android, configure a separate build directory with the NDK's `android.toolchain.cmake`, `-DANDROID_ABI=arm64-v8a`
+and `-DANDROID_PLATFORM=android-26` instead of `CMAKE_CXX_COMPILER`. `NX_GUEST_CLANG` selects the **host** Clang that
+assembles the fixture; `NX_PYTHON` selects the host lifter Python. Building links an Android executable but does not run it:
+copy `portable_runner` and the selected NDK's `libc++_shared.so` to an authorized device/emulator (if using the shared C++
+runtime), then run there. CTest only executes cross-built code when an appropriate `CMAKE_CROSSCOMPILING_EMULATOR` is set.
+An ARM64 object or even a linked runner is not evidence of Android execution or real-game support.
+
+For an isolated CPU check without a device, select `-DANDROID_STL=c++_static -DCMAKE_EXE_LINKER_FLAGS=-static` in another
+Android build directory and execute `qemu-aarch64-static -cpu cortex-a53 <build>/portable_runner`. This tests an NDK/Bionic
+ARM64 executable under Linux user-mode emulation, **not** an Android OS, application or device.
+
+The generated ABI uses 64-bit host pointers, little-endian lanes and a 16-byte-aligned `Ctx`/`V128`; functions take `Ctx *`
+using the host C ABI, not a Windows calling convention. SIMD helpers are scalar C++ (with optional AArch64 crypto intrinsics),
+not x86 intrinsics. Clang lowers `__int128` atomics for the target; naturally aligned guest atomic storage is required.
+The fixture checks the current ABI layout at compile time. It does not cover exception unwinding, imports, full instruction
+coverage, guest address mapping, FPCR/FPSR fidelity or the Android runtime/graphics/audio/application lifecycle.
 
 ## How it is built
 

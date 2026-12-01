@@ -1,7 +1,8 @@
 # Native Android component experiment
 
-This is an asset-free **runtime component proof**, not an Android game port or
-an APK. It compiles the existing `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
+This directory contains an asset-free **runtime component proof** and a
+[combined installable synthetic APK](app/README.md), not an Android game port.
+The component probe compiles the existing `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
 IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
 
@@ -81,8 +82,8 @@ and has 16 KiB-aligned ELF load segments. No device was selected or accessed.
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |
-| Packaging | No Activity, JNI bridge, manifest, APK, signing, permissions or app-private game-data import exists yet. The NDK executable uses Android's native Bionic ABI and statically linked libc++, not a Linux/glibc executable renamed for Android. |
-| Generator | CPU/codegen portability is a separate workstream. This runtime probe neither consumes generated modules nor claims that lifted game code works on ARM64. |
+| Packaging | The separate synthetic app now has an Activity, JNI bridge and signed debug APK, but no game-data import, full runtime lifecycle or game packaging. This component executable itself is not an app. |
+| Generator | The separate synthetic app consumes a lifted fixture and invokes this upstream codec. This component probe alone does not consume generated modules; neither proves that lifted game code works on ARM64. |
 
 Milestones remain separate: toolchain cross-build; Android app boot; graphics
 initialization; real saved-world gameplay. None follows merely from a HIPC
