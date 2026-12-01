@@ -164,6 +164,9 @@ on a 16 KiB phone. These are host-memory milestones, not game compatibility.
 `core/CMakeLists.txt` now consolidates the implemented subset as `nxrt_android_core` and `nxrt_posix_memory`.
 The [existing synthetic APK](app/README.md) uses real ELF loading, module/function registration, kernel workers,
 diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias in an actual Android app process.
+Its v0.6 guest now obtains that heap through the production SetHeapSize SVC and checks GetInfo/QueryMemory
+through production dispatch. Only these three SVCs are registered on POSIX; other calls return explicit unsupported
+results. The host no longer supplies a heap pointer or directly creates the guest heap.
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 

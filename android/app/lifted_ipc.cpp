@@ -9,6 +9,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
 #include "nxrt/nxmodule.h"
+#include "nxrt/svc.h"
 #include "data/hipc_vectors.h"
 #include "guest_image.h"
 #include <bit>
@@ -112,7 +113,7 @@ bool run_lifted_ipc(std::string& report) {
     std::snprintf(regions, sizeof regions,
                   "stack=0x%llx +4 GiB; kernel=0x%llx +4 GiB\n"
                   "heap=0x%llx +12 GiB; alias=0x%llx +8 GiB\n"
-                  "remote=0x%llx +4 GiB; sparse heap, 64 KiB + one host page committed\n",
+                  "remote=0x%llx +4 GiB; guest requests 2 MiB via SetHeapSize\n",
                   static_cast<unsigned long long>(selected.stack_base),
                   static_cast<unsigned long long>(selected.kernel_base),
                   static_cast<unsigned long long>(selected.heap_base),
@@ -120,26 +121,11 @@ bool run_lifted_ipc(std::string& report) {
                   static_cast<unsigned long long>(selected.remote_base));
     memory_evidence = regions;
     NXLOG_I("synthetic", "%s", regions);
-    const uint64_t host_page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
-    if (!mem::heap_create(0) || mem::heap_reserved() != mem::kHeapMax ||
-        !mem::heap_commit(0, kSize) || !mem::heap_commit(mem::kHeapMax - host_page, host_page))
-        return finish(false, "selected full sparse memfd heap initialization failed; see runtime log");
-    const uint64_t alias = mem::heap_alias(0, kSize);
-    if (alias != selected.alias_base || !mem::commit(selected.stack_base, kSize))
-        return finish(false, "real shared heap alias or guest stack mapping failed");
-    const uint64_t tail_alias = mem::heap_alias(mem::kHeapMax - kSize, kSize);
-    auto* tail = reinterpret_cast<uint64_t*>(selected.heap_base + mem::kHeapMax - 8);
-    if (!tail_alias) return finish(false, "end-of-heap alias failed");
-    *tail = 0xdecaf;
-    void* private_view = mem::heap_private_view(mem::kHeapMax - kSize, kSize);
-    if (!private_view) return finish(false, "real private heap view failed");
-    auto* private_tail = reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(private_view) + kSize - 8);
-    const bool coherent = *reinterpret_cast<const uint64_t*>(tail_alias + kSize - 8) == *tail &&
-                          *private_tail == *tail;
-    *private_tail = 0xcafe;
-    if (!coherent || *tail != 0xcafe || !mem::heap_private_view_unmap(private_view) ||
-        !mem::heap_alias_unmap(tail_alias))
-        return finish(false, "selected heap/alias/private-view offsets or cleanup failed");
+    if (!mem::commit(selected.stack_base, kSize))
+        return finish(false, "real guest stack commitment failed");
+    mem::vm_set(selected.stack_base, kSize, mem::kMemStack, 3);
+    nxrt::svc_init();
+    nxrt::svc_reset_counters();
     if (!nxrt::module_link_all() || !module->linked() || !module->tls().present() ||
         nxrt::module_register_nxmodule(module, &nxmod_ipc) != size_t(nxmod_ipc.nfns) ||
         nxrt::nxmodule_by_name("ipc") != &nxmod_ipc)
@@ -151,14 +137,24 @@ bool run_lifted_ipc(std::string& report) {
     *reinterpret_cast<uint64_t*>(slot) = bridge;
     k::ThreadParams params;
     params.entry = module->entry();
-    params.arg = selected.heap_base;
+    params.arg = 0;
     params.stack_top = selected.stack_base + kSize;
     params.name = "synthetic-core";
     const uint32_t handle = k::thread_create(params);
     if (!handle || k::thread_start(handle) != k::kOk)
         return finish(false, "real kernel worker creation/start failed");
+    auto thread = k::handle_as<k::KThread>(handle);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (k::sync_wait_report().find("WaitForAddress") == std::string::npos) {
+        if (thread->exited.load()) {
+            if (!k::thread_join(handle, 5000)) nxrt::trap("failed guest bootstrap did not join", handle);
+            char failure[160];
+            std::snprintf(failure, sizeof failure, "guest memory-SVC bootstrap failed at stage %llu: result=0x%llx",
+                          static_cast<unsigned long long>(thread->ctx.x[19]),
+                          static_cast<unsigned long long>(thread->ctx.x[0]));
+            thread.reset();
+            return finish(false, failure);
+        }
         if (std::chrono::steady_clock::now() >= deadline)
             nxrt::trap("runtime core worker did not enter the real address wait queue", params.entry);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -169,18 +165,30 @@ bool run_lifted_ipc(std::string& report) {
     if (k::wait_synchronization(&handle, 1, 5000000000ll, &index) != k::kOk || index != 0 ||
         !k::thread_join(handle, 5000))
         nxrt::trap("runtime core worker failed to exit/join", handle);
-    auto thread = k::handle_as<k::KThread>(handle);
+    const uint64_t alias = mem::heap_alias(0, kSize);
+    if (alias != selected.alias_base) {
+        thread.reset();
+        return finish(false, "real shared alias of guest-created heap failed");
+    }
+    const uint64_t expected_regions[] = {selected.heap_base, mem::kHeapMax, selected.alias_base, mem::kAliasSize,
+        selected.stack_base, mem::kStackSize, selected.remote_base, mem::kRemoteSize, mem::kGuestVaEnd};
     const bool correct = thread && thread->ctx.x[0] == 0x600d && thread->ctx.x[3] == 1 &&
         *reinterpret_cast<const uint32_t*>(alias + 24) == 42 &&
         !std::memcmp(reinterpret_cast<const void*>(alias), nxrt_test::kHipcWords_tipc_request, 16) &&
+        !std::memcmp(reinterpret_cast<const void*>(alias + 32), expected_regions, sizeof expected_regions) &&
+        mem::heap_reserved() == mem::kHeapMax && mem::heap_committed() == 0x200000 &&
+        nxrt::svc_current_heap_size() == 0x200000 &&
+        nxrt::svc_call_count(1) == 4 && nxrt::svc_call_count(6) == 6 && nxrt::svc_call_count(0x29) == 11 &&
+        nxrt::svc_unknown_total() == 1 && nxrt::svc_call_count(0x2c) == 1 &&
         nxrt::hle_calls(bridge) == 1 && nxrt::diag_threads().empty();
     thread.reset();
     if (!correct) return finish(false, "loaded lifted worker / TLS / shared alias / HIPC known-result mismatch");
+    memory_evidence += nxrt::svc_summary() + "\n";
     return finish(true, std::string("Android runtime-core synthetic boot\n") +
         "real ELF loader -> NxModule registry -> kernel worker -> production dispatch\n"
-        "fixed module + selected heap/stack/TLS; TLS result=42\n"
-        "end-of-12-GiB heap alias/private-view offsets coherent\n"
+        "guest SVC SetHeapSize/GetInfo/QueryMemory; selected heap, bounds and errors checked\n"
+        "full 12 GiB sparse heap; 2 MiB active after grow/shrink; TLS result=42\n"
         "real wait/signal/exit/join + diagnostic registry + HIPC parse\n"
         "TIPC set:sys; bridge calls=1; guest result=0x600d"
-        "\n\nNo game boot, OS service routing, graphics, audio or input. Unsupported SVC/EH paths are not emulated.");
+        "\n\nNo game boot, OS IPC routing, graphics, audio or input. Other SVCs/EH remain unsupported.");
 }

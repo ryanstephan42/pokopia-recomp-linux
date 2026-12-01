@@ -4,7 +4,10 @@ This asset-free debug APK runs a real `nxrecomp`-generated module from its Activ
 upstream HIPC decoder and the experimental `nxrt_android_core` target. It is not a game port, service-manager implementation or graphics demo. It needs no permissions,
 game data, keys, firmware, network access or external storage.
 
-The handwritten AArch64 guest builds the existing independent `tipc_request` fixture in guest-visible memory:
+The handwritten AArch64 guest enters with x0 = 0, acquires its heap through actual `svc #1` (SetHeapSize),
+and uses `svc #0x29` (GetInfo) and `svc #6` (QueryMemory) to validate selected regions and VM bounds.
+The host no longer creates/commits the heap or passes its pointer to the worker. The guest then builds the
+existing independent `tipc_request` fixture in guest-visible memory:
 type 17, two raw words, service name `set:sys`. The **production ELF loader** maps the built-in synthetic ELF at
 `0x7100000000`, protects its segments and reads its real PT_TLS template. The real NxModule registry registers its
 lifted functions; `thread_create` initializes TLS from that template and `thread_start` enters the real dispatcher.
@@ -46,7 +49,7 @@ cmake --build android/build/lifted-host -j 2
 ctest --test-dir android/build/lifted-host --output-on-failure
 ```
 
-## Verified boundary
+## Historical initial runtime-core verification
 
 On 2026-12-01, the integrated host check and migrated kernel regression cases passed. The signed **ARM64-only APK**
 installed and launched successfully in a newly isolated Android 14/API 34
@@ -62,18 +65,21 @@ used. Build scripts do not create emulators, access devices or install anything 
 
 ## Remaining boundaries
 
-The common core compiles actual memory, ELF loader, NxModule registry, dispatch/ABI glue, kernel threads/wait queues,
+The common core compiles actual memory, production SVC dispatch/memory bootstrap, ELF loader, NxModule registry, dispatch/ABI glue, kernel threads/wait queues,
 HIPC, configuration, logger, diagnostic thread registry and gauge registry. Windows retains its existing host behavior.
 Generic gauges are extracted from the Windows frame/soak sampler rather than replaced with no-op registrations.
 Segment-protection errors now propagate out of loader linking instead of publishing a usable module; the host regression
 forces an actual protection failure to cover this path.
 
-POSIX SVC dispatch, unmodeled system-register accesses, unresolved HLE imports and guest traps fail explicitly.
+POSIX registers only SetHeapSize, QueryMemory and GetInfo. Other SVCs log/count an unknown call and return
+`kNotImplemented`, not success. GetInfo title-profile and CPU-accounting dependencies explicitly return
+`kNotImplemented`; Windows profiling/test-tool hooks are not ported. Unmodeled system-register accesses,
+unresolved HLE imports and guest traps still fail explicitly.
 No Windows SEH/APCs, guest EH/catch resume, main-thread adoption, console scheduling, native stack capture, frame/stall
 profiler, service routing or full lifecycle are claimed. The fixture has no dynamic imports/relocations, constructors
 or unwind tables, so loading/linking a commercial NSO/SDK is not established by this static ELF.
 
-The fixed module/stack/kernel addresses and a 64 KiB memfd heap/alias were exercised under this emulator's app policies.
+The current app owns full selected heap/alias/remote/stack/kernel capacities and uses a guest-created sparse memfd heap.
 This does not establish a phone's address-space/SELinux/seccomp compatibility, physical-memory budget, a real 16 KiB
 host, executable-memory policy elsewhere or a multi-gigabyte game heap. Independent 4 KiB changes on 16 KiB hosts
 still explicitly fail. ELF/APK 16 KiB alignment is not 16 KiB guest-memory compatibility.
@@ -156,3 +162,35 @@ The installed package was ARM64 (`arm64-v8a`) executing through `libndk_translat
 with 4096-byte app pages and `untrusted_app` SELinux domain. This is Android app-process evidence, not native
 ARM64 hardware, a real 16 KiB host, graphics/GPU import or game execution. **No native-phone validation has
 occurred after this redesign.** The previous phone report/APK remain unchanged historical artifacts.
+
+## Production memory-SVC bootstrap (v0.6)
+
+The shared core now builds the actual `svc.cpp`, `svc_memory.cpp` and `svc_info.cpp`. Generated `guest_svc`
+enters that dispatcher on POSIX as on Windows; no local dispatch table or replacement memory-service handler is used.
+The experimental POSIX registration is deliberately limited to SetHeapSize (`0x01`), QueryMemory (`0x06`) and
+GetInfo (`0x29`). Windows retains its full groups, defaults, result/register behavior and profiling hooks.
+
+The guest checks 22 dispatched calls: invalid heap granularity, grow to 4 MiB, shrink to 2 MiB, oversized rejection;
+selected heap/alias/stack/remote bases and full capacities, disjoint bounds inside 39-bit VA; active heap,
+newly freed tail and stack VM records; invalid/read-only query outputs and out-of-domain addresses; invalid GetInfo
+subtype, unavailable title-profile information, and an unregistered MapPhysicalMemory call. It checks zero-extended
+result registers, outputs/retained arguments and QueryMemory's 0x28-byte metadata/PageInfo. The driver cross-checks
+reported regions through a shared heap alias and the real SVC counters, then retains the IPC/TLS/wait/join checks.
+
+SetHeapSize creates full sparse 12 GiB backing, with 2 MiB logically committed at completion. This is not RSS or a
+phone/game memory budget. The old heap remains occupied and must not be returned. The old host-only heap bootstrap
+and APK end-of-12-GiB private-view probe are replaced, not retained as another bootstrap path; full-capacity/tail-view
+regressions remain in the existing memory probe.
+
+Unregistered calls explicitly log/count and return `0x4201`. GetInfo's title-profile/program-id and host CPU-time
+dependencies return `0x4201` on POSIX instead of fabricated metadata. Other existing pure GetInfo cases retain
+their documented runtime choices. POSIX QueryMemory requires a mapped guest output with writable VM metadata and
+a queried address inside the supported guest domain; invalid cases return `0xCC01`. Windows paths are unchanged
+but not built or run here. This is a core memory/bootstrap slice, not thread/IPC SVCs, permission/attribute or
+shared/physical-memory services, OS IPC routing, game boot, graphics, audio or guest EH.
+
+The final v0.6 APK passed two cold process starts and one same-process Activity recreation in the isolated
+Android 14/API 34 emulator, with 22 checked SVCs per boot, TLS 42 and guest result `0x600d`. It is an ARM64 package
+using `libndk_translation.so` on x86-64, with 4096-byte app pages and `untrusted_app` domain, not native ARM64 hardware.
+The one unknown call per run is the intentional unsupported MapPhysicalMemory check, not an unexplained boot failure.
+**No native-phone validation after the layout redesign or memory-SVC integration.** Historical phone evidence is preserved separately.

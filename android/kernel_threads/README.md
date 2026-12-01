@@ -50,7 +50,8 @@ The earlier pool-backed fixture's ASan/QEMU results are historical; they are not
 
 - The former bump pool, fixed module template, local dispatcher, diagnostic-context TLS and logging/gauge stand-ins
   are removed. Only the two synthetic SVC adapters and a native cancellation test entry remain test-only.
-  The APK uses production ABI glue and rejects unsupported SVCs; these adapters do not claim a POSIX SVC implementation.
+  The APK uses production ABI glue/dispatch for its three memory-bootstrap SVCs and rejects other calls;
+  these worker-test adapters do not extend that registered set.
   The common core uses real diagnostics metadata and gauges, not Windows crash/stack-capture or frame profiling.
 - `main_thread_adopt` logs an error and returns 0 on Linux/Android. Console affinity and priority changes log errors and
   return false. Workers explicitly warn that they use default host scheduling. Priority ordering **within the existing

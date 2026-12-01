@@ -17,7 +17,7 @@ using SvcHandler = void (*)(::Ctx*);
 
 constexpr uint32_t kSvcCount = 0x100;
 
-void svc_init();                                           // registers every built-in handler (idempotent)
+void svc_init();                                           // idempotent; experimental POSIX core: SetHeapSize, QueryMemory, GetInfo only
 void svc_register(uint32_t number, SvcHandler fn);         // add or replace a handler (game-specific SVCs, tests)
 SvcHandler svc_handler(uint32_t number);                   // nullptr when none
 const char* svc_name(uint32_t number);                     // Switchbrew name or "?" for a number nobody documents

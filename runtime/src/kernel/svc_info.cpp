@@ -3,7 +3,9 @@
 // Info SVCs (include/nxrt/svc.h): GetInfo 0x29, GetSystemInfo 0x6F, GetResourceLimitLimitValue 0x30, GetResourceLimitCurrentValue 0x31,
 // GetResourceLimitPeakValue 0x37, GetProcessId 0x24, GetThreadId 0x25, GetProcessInfo 0x7C.
 // AArch64 columns per Switchbrew: inputs in x1.., result in w0, outputs in x1.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "nxrt/game.h"
 #include "nxrt/abi.h"
@@ -11,7 +13,9 @@
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#ifdef _WIN32
 #include "nxrt/services.h"
+#endif
 #include "nxrt/module.h"
 #include "nxrt/svc.h"
 
@@ -31,10 +35,12 @@ constexpr uint64_t kTotalMemoryAvailable = 0xCD500000ull;       // chosen value:
 constexpr uint64_t kUsedMemoryOverhead = 0x4000000ull;          // chosen value: 64 MiB added to the heap size for "used"
 constexpr uint64_t kEntropyDefaultSeed = 0x1234567890ABCDEFull; // chosen value
 constexpr uint64_t kGoldenRatio64 = 0x9E3779B97F4A7C15ull;      // used to separate the four RandomEntropy subtypes
-constexpr uint64_t kDefaultProcessId = 0x51;                    // chosen value (config [process] pid)
 constexpr uint32_t kInfoThreadTickCountOld = 0xF0000002u;       // ThreadTickCount id on firmware 1.0.0-12.1.0 (Switchbrew)
 constexpr uint32_t kInfoThreadTickCount = 25;                   // ThreadTickCount id on firmware 12.1.0+ (Switchbrew table)
+#ifdef _WIN32
+constexpr uint64_t kDefaultProcessId = 0x51;                    // chosen value (config [process] pid)
 constexpr uint64_t kProcessStateStarted = 2;                    // Switchbrew ProcessState 2 = Started (not debugged)
+#endif
 constexpr uint64_t kSubAllCores = 0xFFFFFFFFFFFFFFFFull;        // ThreadTickCount sub-argument: the total over all cores (Switchbrew)
 
 }  // namespace
@@ -59,6 +65,7 @@ uint64_t user_exception_context() {
 }
 
 // CPU time a thread has used, in system ticks. Win32 gives kernel + user time in 100 ns units; the split keeps the product in 64 bits.
+#ifdef _WIN32
 uint64_t thread_cpu_ticks(HANDLE h) {
     if (!h) return 0;                                      // thread not started yet
     FILETIME created{}, exited{}, kernel_time{}, user_time{};
@@ -69,6 +76,7 @@ uint64_t thread_cpu_ticks(HANDLE h) {
     const uint64_t hz = kernel::tick_hz();
     return (t100ns / kUnitsPerSecond) * hz + (t100ns % kUnitsPerSecond) * hz / kUnitsPerSecond;
 }
+#endif
 
 // Returns the result code; `out` receives the value (0 on error).
 uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
@@ -96,14 +104,24 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
         case 14: out = mem::layout().stack_base; return kernel::kOk;        // StackRegionAddress
         case 15: out = mem::kStackSize; return kernel::kOk;                   // StackRegionSize
         case 16:                                                              // SystemResourceSizeTotal: main.npdm (title profile)
+#ifdef _WIN32
             // nn::os enables its virtual address memory manager (VAMM, AllocateAddressRegion) when this is non-zero, and titles that
             // declare it allocate through VAMM unconditionally: report what the title's NPDM says ([process] overrides).
             out = static_cast<uint64_t>(config_get_int("process", "system_resource_size", static_cast<int64_t>(services::profile().system_resource_size)));
             return kernel::kOk;
+#else
+            NXLOG_W("svc", "GetInfo(SystemResourceSizeTotal): title profiles unavailable in POSIX core");
+            return kernel::kNotImplemented;
+#endif
         case 17: out = 0; return kernel::kOk;                                 // SystemResourceSizeUsed
         case 18:                                                              // ProgramId: set by the game layer ([process] program_id)
+#ifdef _WIN32
             out = services::program_id_now();   // [process] program_id, else [title] program_id (default: the title the profile describes)
             return kernel::kOk;
+#else
+            NXLOG_W("svc", "GetInfo(ProgramId): title profiles unavailable in POSIX core");
+            return kernel::kNotImplemented;
+#endif
         case 20:                                                              // UserExceptionContextAddress
             out = user_exception_context();
             return out ? kernel::kOk : kernel::kOutOfMemory;
@@ -116,6 +134,7 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
             if (handle != kernel::kPseudoCurrentThread && !kernel::handle_get(handle)) return kernel::kInvalidHandle;
             // Core sub-argument: 0..3 names a console core, all-ones asks for the total over all cores (Switchbrew).
             if (sub != kSubAllCores && sub > 7) return kInvalidCombination;
+#ifdef _WIN32
             auto t = kernel::handle_as<kernel::KThread>(handle);
             if (!t) return kernel::kOk;                    // pseudo handle outside a guest thread: 0
             // nxrt pins each thread to its ideal core: that core reports the total, the other cores report 0.
@@ -123,6 +142,10 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
             // The pseudo handle is GetCurrentThread() (the calling thread); any other handle uses the thread's own host handle.
             out = thread_cpu_ticks(handle == kernel::kPseudoCurrentThread ? GetCurrentThread() : static_cast<HANDLE>(t->host_handle));
             return kernel::kOk;
+#else
+            NXLOG_W("svc", "GetInfo(ThreadTickCount): host CPU accounting unavailable in POSIX core");
+            return kernel::kNotImplemented;
+#endif
         }
         case 28:                                                              // AliasRegionExtraSize (18.0.0+): sub 0
             // The extra alias space a process gets when created with the 18.0.0 flag; nxrt's alias region has none (mesosphere
@@ -151,6 +174,7 @@ void info_get_info(::Ctx* c) {
     svc_ret(c, rc);
 }
 
+#ifdef _WIN32
 // GetSystemInfo: the handle (x2) is unused, the subtype (x3) selects the memory pool or the pid range bound.
 uint32_t get_system_info(uint32_t type, uint64_t sub, uint64_t& out) {
     out = 0;
@@ -260,11 +284,13 @@ void get_process_info(::Ctx* c) {
     reg(c, 1) = 0;
     svc_ret(c, kInvalidCombination);
 }
+#endif
 
 }  // namespace
 
 void svc_register_info_group() {
     svc_register(0x29, info_get_info);
+#ifdef _WIN32
     svc_register(0x6F, system_info_get);
     svc_register(0x30, resource_limit_value);
     svc_register(0x31, resource_current_value);
@@ -272,6 +298,7 @@ void svc_register_info_group() {
     svc_register(0x24, get_process_id);
     svc_register(0x25, get_thread_id);
     svc_register(0x7C, get_process_info);
+#endif
 }
 
 }  // namespace nxrt

@@ -22,6 +22,9 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/kernel/thread.cpp"
   "${runtime}/src/kernel/handles.cpp"
   "${runtime}/src/kernel/kernel_sync.cpp"
+  "${runtime}/src/kernel/svc.cpp"
+  "${runtime}/src/kernel/svc_memory.cpp"
+  "${runtime}/src/kernel/svc_info.cpp"
   "${runtime}/src/ipc/hipc.cpp")
 target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)
 target_include_directories(nxrt_android_core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../recomp/include")

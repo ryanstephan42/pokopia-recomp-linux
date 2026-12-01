@@ -2,7 +2,10 @@
 // Semantics adapted from SuperMarioWonderRecomp runtime/src/kernel.cpp and svc_process.cpp (MIT, Copyright (c) 2026 BelmanteGu); see THIRD_PARTY_NOTICES.md.
 // Memory SVC group (include/nxrt/svc.h): heap, MapMemory/UnmapMemory, QueryMemory, permission and attribute calls, shared,
 // transfer and physical memory views in the alias region. The address space and the Horizon vm map are in include/nxrt/memory.h.
+#ifdef _WIN32
 #include <windows.h>
+#include "nxrt/ftrace.h"
+#endif
 
 #include <bit>
 
@@ -14,7 +17,6 @@
 #include <vector>
 
 #include "nxrt/game.h"
-#include "nxrt/ftrace.h"
 #include "nxrt/abi.h"
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
@@ -30,8 +32,10 @@ constexpr const char* kTag = "svc";
 constexpr uint64_t kHeapGranule = 0x200000;        // SetHeapSize: size must be a multiple of 2 MiB
 constexpr uint64_t kHeapOverhead = 0x4000000;       // same overhead GetInfo(UsedMemorySize) adds to the heap
 constexpr uint64_t kMaxHeapSvc = 0x100000000ull;   // SetHeapSize: larger than 4 GiB is refused
+#ifdef _WIN32
 constexpr uint64_t kPageMask = mem::kPage - 1;
 constexpr uint32_t kPermR = 1;                     // svc permission bits, same as mem::vm_set perm bits (bit0 R, bit1 W)
+#endif
 constexpr uint32_t kPermRW = 3;
 
 inline unsigned long long U(uint64_t v) { return v; }
@@ -41,6 +45,7 @@ std::mutex g_mu;
 uint64_t g_heap_cur = 0;                           // bytes; meaningful while mem::heap_exists()
 
 // MapMemory mappings: dst (stack region) is a view of src (heap) that stays writable only through dst.
+#ifdef _WIN32
 struct MapRec {
     uint64_t dst, src, size;
     uint32_t src_state, src_perm;   // what the source was before the map (heap, or CodeData for a module's static buffer): UnmapMemory puts it back
@@ -67,10 +72,12 @@ struct Window {
     uint64_t saved;  // Shared: the object's own buffer while mapped. Transfer: the owner's address.
 };
 std::map<uint64_t, Window> g_windows;
+#endif
 
 uint64_t heap_now() { return mem::heap_exists() ? g_heap_cur : 0; }  // call with g_mu held
 
 // Every byte of [addr, addr+size) lies inside [base, base+len). size is non-zero (callers reject zero sizes first).
+#ifdef _WIN32
 bool within(uint64_t addr, uint64_t size, uint64_t base, uint64_t len) {
     return size <= len && addr >= base && addr - base <= len - size;
 }
@@ -105,6 +112,7 @@ bool in_map_region(uint64_t addr, uint64_t size) {
 }
 
 std::map<uint64_t, uint64_t> g_reserve_base;   // window address -> base of its host reservation (differs when addr is not 64 KiB aligned)
+#endif
 
 // ---- gauges (include/nxrt/gauge.h): every callback takes g_mu, the lock of the state it reads ----
 // Removes its gauge when the file's statics are torn down (declared after the containers above, so it goes first).
@@ -117,6 +125,7 @@ GaugeHook gauge_heap_bytes("mem.heap_bytes", [] {   // SetHeapSize value (guest 
     std::lock_guard lk(g_mu);
     return static_cast<int64_t>(heap_now());
 });
+#ifdef _WIN32
 GaugeHook gauge_maps("mem.maps", [] {   // MapMemory mappings still live (the list only shrinks on UnmapMemory)
     std::lock_guard lk(g_mu);
     return static_cast<int64_t>(g_maps.size());
@@ -170,6 +179,7 @@ void alias_free(uint64_t addr) {
         NXLOG_E(kTag, "VirtualFree(%llx) failed, error %lu", U(base), static_cast<unsigned long>(GetLastError()));
     }
 }
+#endif
 
 // Logs the refused call with its argument values and sets the result code.
 void fail(::Ctx* c, const char* what, uint32_t rc, uint64_t a, uint64_t b, uint64_t d) {
@@ -225,6 +235,7 @@ void set_heap_size(::Ctx* c) {
 }
 
 // ---- SetMemoryPermission (0x02) ----------------------------------------------------------------------------------------------
+#ifdef _WIN32
 void set_memory_permission(::Ctx* c) {
     const uint64_t addr = reg(c, 0), size = reg(c, 1);
     const uint32_t perm = static_cast<uint32_t>(reg(c, 2));
@@ -396,6 +407,8 @@ void unmap_memory(::Ctx* c) {
     fail(c, "UnmapMemory (no such mapping)", kernel::kInvalidMemoryState, dst, src, size);
 }
 
+#endif
+
 // ---- QueryMemory (0x06) ------------------------------------------------------------------------------------------------------
 // Writes the 0x28-byte MemoryInfo at x0; x1 (PageInfo) is 0.
 struct MemoryInfo {
@@ -416,16 +429,37 @@ void query_memory(::Ctx* c) {
         fail(c, "QueryMemory", kernel::kInvalidAddress, out, addr, 0);
         return;
     }
+#ifndef _WIN32
+    if (addr >= mem::kGuestVaEnd) {
+        fail(c, "QueryMemory (guest VA)", kernel::kInvalidAddress, out, addr, 0);
+        return;
+    }
+    if (out >= mem::kGuestVaEnd || sizeof(MemoryInfo) > mem::kGuestVaEnd - out ||
+        !mem::is_mapped(out, sizeof(MemoryInfo))) {
+        fail(c, "QueryMemory (output)", kernel::kInvalidAddress, out, addr, 0);
+        return;
+    }
+    for (uint64_t at = out; at < out + sizeof(MemoryInfo);) {
+        const auto block = mem::vm_query(at);
+        if (!(block.perm & 2)) {
+            fail(c, "QueryMemory (output permission)", kernel::kInvalidAddress, out, addr, block.perm);
+            return;
+        }
+        at = block.addr + block.size;
+    }
+#endif
     const mem::VmInfo vi = mem::vm_query(addr);
     MemoryInfo info{};
     info.base_address = vi.addr;
     info.size = vi.size;
     info.type = vi.state;
     info.permission = vi.perm;
+#ifdef _WIN32
     {
         std::lock_guard lk(g_mu);
         if (vi.state != mem::kMemFree && overlaps_perm_locked(vi.addr, vi.size)) info.attribute |= kAttrPermissionLocked;
     }
+#endif
     std::memcpy(reinterpret_cast<void*>(out), &info, sizeof info);
     reg(c, 1) = 0;
     NXLOG_D(kTag, "QueryMemory(%llx) -> base %llx size %llx type %u perm %u", U(addr), U(vi.addr), U(vi.size), vi.state,
@@ -434,6 +468,7 @@ void query_memory(::Ctx* c) {
 }
 
 // ---- MapSharedMemory (0x13) / UnmapSharedMemory (0x14) ----------------------------------------------------------------------
+#ifdef _WIN32
 // The guest picks the address in the alias region. The object's buffer is copied to it and the object then works on that view
 // (s->host = addr), so services write straight into the guest's copy. Unmap copies the view back into the object's own buffer.
 void map_shared_memory(::Ctx* c) {
@@ -759,6 +794,7 @@ void flush_data_cache(::Ctx* c) {
     NXLOG_D(kTag, "FlushDataCache(%llx, %llx): no-op", U(reg(c, 0)), U(reg(c, 1)));
     svc_ret(c, kernel::kOk);
 }
+#endif
 
 }  // namespace
 
@@ -769,12 +805,13 @@ uint64_t svc_current_heap_size() {
 
 void svc_register_memory_group() {
     svc_register(0x01, set_heap_size);
+    svc_register(0x06, query_memory);
+#ifdef _WIN32
     svc_register(0x02, set_memory_permission);
     svc_register(0x03, set_memory_attribute);
     svc_register(0x80, set_gpu_memory_attribute);
     svc_register(0x04, map_memory);
     svc_register(0x05, unmap_memory);
-    svc_register(0x06, query_memory);
     svc_register(0x13, map_shared_memory);
     svc_register(0x14, unmap_shared_memory);
     svc_register(0x15, create_transfer_memory);
@@ -785,18 +822,21 @@ void svc_register_memory_group() {
     svc_register(0x50, create_shared_memory);
     svc_register(0x51, map_transfer_memory);
     svc_register(0x52, unmap_transfer_memory);
+#endif
 }
 
 // Tests only: releases every alias-region window and forgets the MapMemory list and the heap size. The heap itself and
 // the vm map are reset by mem::shutdown().
 void svc_memory_reset_for_tests() {
     std::lock_guard lk(g_mu);
+#ifdef _WIN32
     for (auto& kv : g_windows) alias_free(kv.first);
     g_windows.clear();
     for (auto& kv : g_phys) VirtualFree(reinterpret_cast<void*>(kv.first), 0, MEM_RELEASE);
     g_phys.clear();
     g_maps.clear();
     g_perm_locked.clear();
+#endif
     g_heap_cur = 0;
 }
 

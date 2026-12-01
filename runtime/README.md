@@ -88,6 +88,12 @@ for an exact non-replacing view mapping, with checked restoration on failure/unm
 backend until shutdown rather than being overwritten. The Android phone's old fixed heap collision is historical;
 the expanded layout is not phone-validated (see `android/app/README.md`).
 
+The experimental `android/core` also compiles production SVC dispatch, SetHeapSize, QueryMemory and GetInfo.
+Only those three handlers are registered on POSIX; other groups remain Windows-only and unknown calls return
+`kNotImplemented` with diagnostics. GetInfo title-profile and CPU-accounting dependencies are explicitly unsupported
+there. The generated synthetic guest requests its heap and queries selected regions through this real ABI path;
+this is not a full Horizon service or game-boot port.
+
 ## Configuration
 
 Settings come from an ini file (`nxrt.ini` in the working directory, or the path in `NXRT_INI`) and from environment variables. An environment variable wins over the ini value, and the ini value wins over the default. Every key and variable is listed in docs/CONFIG.md.

@@ -66,12 +66,7 @@ void guest_unimpl(uint64_t pc, uint32_t insn, const char* what) {
 }
 
 void guest_svc(Ctx* c, uint32_t number) {
-#ifdef _WIN32
     nxrt::svc_dispatch(c, number, 0);
-#else
-    (void)c;
-    nxrt::trap("SVC dispatch is unavailable in POSIX runtime core", number);
-#endif
 }
 
 // System registers the lifter does not model inline: the generic timer counters are real (19.2 MHz system tick), other reads give 0, writes are ignored; each register is reported once.
