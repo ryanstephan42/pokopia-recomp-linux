@@ -72,6 +72,8 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align = kPage);   // committed RW 
 bool is_mapped(uint64_t addr, uint64_t size);                // every byte of the range is committed and accessible (VirtualQuery)
 
 #ifndef _WIN32
+// Validate owned writable pages and copy while excluding protection/unmap changes.
+bool copy_to_guest(uint64_t addr, const void* source, uint64_t size);
 // Process-owned memfd backing, retained until shutdown. The primary is a private
 // host address, not guest VA; exact guest views share its pages, never copies.
 uint64_t shared_create(uint64_t size);

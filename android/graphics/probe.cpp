@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "platform_window.h"
 #include "slice.h"
+#include "gpu_error_events.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,9 @@
 #include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
+#include "nxrt/ipc.h"
+#include "nxrt/services.h"
+#include "nxrt/services_api.h"
 
 namespace {
 uint32_t attempted_presents = 0;
@@ -44,6 +48,31 @@ int main() {
     }
     nxrt::gfx::DeviceLossSubscription old_subscription;
     std::shared_ptr<uint32_t> old_notifications;
+    nxrt::services::register_am();
+    auto proxy_service = nxrt::ipc::make_service("appletOE");
+    nxrt::ipc::Request request;
+    nxrt::ipc::Response response;
+    if (!proxy_service || proxy_service->handle(request, response) || response.out_objects.size() != 1) return 1;
+    auto proxy = response.out_objects[0];
+    request.cmd = 20;
+    response = {};
+    if (proxy->handle(request, response) || response.out_objects.size() != 1) return 1;
+    auto functions = response.out_objects[0];
+    auto error_event = [&]() {
+        nxrt::ipc::Request query;
+        query.cmd = 130;
+        nxrt::ipc::Response reply;
+        if (functions->handle(query, reply) || reply.out_copy.size() != 1) return uint32_t{0};
+        return reply.out_copy[0];
+    };
+    auto signaled = [](uint32_t handle, bool expected) {
+        const auto event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(handle);
+        if (!event || event->writable || !event->state) return false;
+        int32_t index = -1;
+        const auto result = nxrt::kernel::wait_synchronization(&handle, 1, 0, &index);
+        return expected ? result == 0 && index == 0 : result == nxrt::kernel::kTimedOut;
+    };
+    uint32_t old_error_event = 0;
     for (uint32_t width : {64u, 96u}) {
         if (!nxrt::android_gfx::attach_test_surface(width, 48, &error)) return 1;
         auto device = nxrt::gfx::Device::create(description, &error);
@@ -51,6 +80,9 @@ int main() {
             std::fprintf(stderr, "FAIL: production Vulkan device: %s\n", error.c_str());
             return 1;
         }
+        auto gpu_errors = std::make_unique<nxrt::android_gfx::GpuErrorEvents>(*device);
+        const auto guest_error = error_event();
+        if (!signaled(guest_error, false)) return 1;
         auto notifications = std::make_shared<uint32_t>(0);
         auto subscription = device->on_device_lost([notifications] { ++*notifications; });
         uint32_t removed_notifications = 0;
@@ -61,7 +93,7 @@ int main() {
         for (const VkResult result : {VK_SUCCESS, VK_TIMEOUT, VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
             if (device->observe_result(result, "injected non-loss result") != result) return 1;
         }
-        if (device->device_lost() || *notifications || removed_notifications) return 1;
+        if (device->device_lost() || *notifications || removed_notifications || !signaled(guest_error, false)) return 1;
         if (nxrt::android_gfx::detach_window(&error)) {
             std::fputs("FAIL: detached a window with a live Vulkan surface\n", stderr);
             return 1;
@@ -91,11 +123,14 @@ int main() {
         vkQueuePresentKHR = present;
         const bool expected_loss = width == 64;
         if (device->device_lost() != expected_loss || *notifications != (expected_loss ? 1u : 0u) ||
-            callback_saw_lost != expected_loss || removed_notifications) {
+            callback_saw_lost != expected_loss || removed_notifications || !signaled(guest_error, expected_loss)) {
             std::fputs("FAIL: device-loss subscription confused device loss with another result or retained an expired listener\n", stderr);
             return 1;
         }
         if (expected_loss) {
+            const auto late_error = error_event();
+            if (!signaled(late_error, true)) return 1;
+            nxrt::kernel::handle_close(late_error);
             auto late_notifications = std::make_shared<uint32_t>(0);
             const auto late = device->on_device_lost([late_notifications] { ++*late_notifications; });
             device->observe_result(VK_ERROR_DEVICE_LOST, "duplicate injected loss");
@@ -108,6 +143,7 @@ int main() {
             std::fputs("FAIL: a new Device notified the previous Device's subscription\n", stderr);
             return 1;
         }
+        if (old_error_event && !signaled(old_error_event, true)) return 1;
         if (renderer->swapchain_ready() || renderer->stats().presents_succeeded != successful ||
             attempted_presents != (width == 64 ? 0u : 1u)) {
             std::fputs("FAIL: GPU failure produced success/readiness or presented an unsignalled submission\n", stderr);
@@ -122,11 +158,18 @@ int main() {
         if (device->validation_stats().errors) return 1;
         renderer.reset();
         snapshot.reset();
+        gpu_errors.reset();
+        if (error_event()) return 1;
         device.reset();
+        if (old_error_event) nxrt::kernel::handle_close(old_error_event);
+        old_error_event = guest_error;
         old_subscription = std::move(subscription);
         old_notifications = notifications;
         if (!nxrt::android_gfx::detach_window(&error)) return 1;
     }
+    nxrt::kernel::handle_close(old_error_event);
+    nxrt::services::amctl::set_gpu_error_event_provider({});
+    std::puts("PASS: real AM GPU-error handles track only their Device loss, latch for late clients and refuse revoked sources");
     std::puts("PASS: genuine device-loss observation, filtering, unsubscribe, reentrant snapshot, late subscription and Device lifetime isolation");
     nxrt::ft::mark("android.graphics.pass");
     if (nxrt::diag_frame_count() != 4) {

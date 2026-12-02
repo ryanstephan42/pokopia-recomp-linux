@@ -834,6 +834,60 @@ NXTEST(posix_applet_exit_commands_refuse_missing_termination_provider) {
     }
 }
 
+NXTEST(posix_language_settings_bound_writes_and_refuse_unbacked_settings) {
+    fresh();
+    REQUIRE(nxrt::services::register_language_settings_service());
+    CHECK(!nxrt::ipc::has_service("set:sys"));
+    const auto sm = connect("sm:");
+    const auto settings = get_service(sm, "set");
+    GuestPage page;
+    REQUIRE(page.addr);
+    auto invoke = [&](uint32_t method, const std::vector<uint8_t>& args, uint64_t address, uint64_t size) {
+        Buf wire;
+        auto msg = cmif(method, args);
+        if (size) msg.recv.push_back(BufDesc{address, size, 0});
+        CHECK_EQ(send_msg(wire, settings, msg), 0u);
+        return reply_of(wire);
+    };
+    auto* data = reinterpret_cast<uint8_t*>(page.addr);
+    for (uint32_t command : {1u, 5u}) {
+        std::memset(data, 0xcc, 0x1000);
+        const auto reply = invoke(command, {}, page.addr, 18 * 8);
+        CHECK_EQ(result_of(reply), 0u);
+        const uint32_t count = command == 1 ? 15 : 18;
+        CHECK_EQ(at32(reply.msg.raw, 16), count);
+        for (uint32_t i = 0; i < count; ++i) {
+            uint64_t actual = 0;
+            std::memcpy(&actual, data + i * 8, 8);
+            CHECK_EQ(actual, nxrt::services::language_code_u64(static_cast<nxrt::services::Language>(i)));
+        }
+        CHECK_EQ(data[count * 8], 0xccu);
+    }
+    std::memset(data, 0xcc, 0x1000);
+    const auto partial = invoke(5, {}, page.addr, 3 * 8 + 3);
+    CHECK_EQ(result_of(partial), 0u);
+    CHECK_EQ(at32(partial.msg.raw, 16), 3u);
+    CHECK_EQ(data[24], 0xccu);
+    CHECK_EQ(at32(invoke(5, {}, 0, 0).msg.raw, 16), 0u);
+    CHECK_EQ(result_of(invoke(5, {}, nxrt::mem::kGuestVaEnd - 0x1000, 8)), nxrt::kernel::kInvalidAddress);
+    REQUIRE(nxrt::mem::protect(page.addr, 0x1000, nxrt::mem::Prot::R));
+    const auto readonly = result_of(invoke(5, {}, page.addr, 8));
+    REQUIRE(nxrt::mem::protect(page.addr, 0x1000, nxrt::mem::Prot::RW));
+    CHECK_EQ(readonly, nxrt::kernel::kInvalidAddress);
+    CHECK_EQ(result_of(invoke(2, pack(uint32_t{18}), 0, 0)), nxrt::services::res(105, 625));
+    const auto session = nxrt::kernel::handle_as<nxrt::ipc::KSession>(settings);
+    REQUIRE(session && session->svc);
+    Request truncated;
+    truncated.cmd = 2;
+    Response response;
+    CHECK_EQ(session->svc->handle(truncated, response), nxrt::kernel::kInvalidSize);
+    const auto handles = nxrt::kernel::handle_count();
+    const auto unavailable = invoke(10, {}, page.addr, 0x100);
+    CHECK_EQ(result_of(unavailable), kStub);
+    CHECK(unavailable.msg.copy.empty() && unavailable.msg.move.empty());
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
+}
+
 namespace {
 struct AppletWire {
     uint32_t proxy = 0, self = 0, common = 0, functions = 0, apm = 0, system = 0, session = 0;
@@ -1038,6 +1092,68 @@ NXTEST(posix_performance_functions_share_the_overclock_request_and_use_boolean_p
     CHECK_EQ(apm_enabled(), 1u);
     nxrt::services::am_reset();
     CHECK_EQ(enabled(), 0u);
+}
+
+NXTEST(posix_gpu_error_event_requires_a_source_and_retains_its_own_fault_state) {
+    AppletWire a;
+    auto fault = std::make_shared<nxrt::services::ServiceEvent>();
+    auto bind = [&](const std::shared_ptr<nxrt::services::ServiceEvent>& source) {
+        nxrt::services::amctl::set_gpu_error_event_provider([source](uint32_t* handle) -> uint32_t {
+            (void)nxrt::services::amctl::docked(); // Provider callbacks may enter AM independently.
+            *handle = source->new_handle();
+            return *handle ? 0u : nxrt::kernel::kOutOfHandles;
+        });
+    };
+    auto acquire = [&] {
+        const auto reply = a.call(a.functions, 130);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK(reply.msg.copy.size() == 1 && reply.msg.move.empty());
+        return reply.msg.copy.empty() ? 0u : reply.msg.copy[0];
+    };
+    bind(fault);
+    const auto handle = acquire();
+    const auto event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(handle);
+    REQUIRE(event && !event->writable);
+    CHECK(!event->signaled());
+    std::thread producer([fault] { fault->signal(); });
+    int32_t index = -1;
+    const auto waited = nxrt::kernel::wait_synchronization(&handle, 1, 1000000000, &index);
+    producer.join();
+    CHECK_EQ(waited, 0u);
+    CHECK_EQ(index, 0);
+    CHECK(event->signaled());
+    const auto late = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(acquire());
+    REQUIRE(late);
+    CHECK(late->signaled());
+
+    nxrt::services::am_reset();
+    const auto count = nxrt::kernel::handle_count();
+    const auto absent = a.call(a.functions, 130);
+    CHECK_EQ(result_of(absent), nxrt::kernel::kNotImplemented);
+    CHECK(absent.msg.copy.empty() && absent.msg.move.empty());
+    CHECK_EQ(nxrt::kernel::handle_count(), count);
+    auto next = std::make_shared<nxrt::services::ServiceEvent>();
+    bind(next);
+    const auto next_event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(acquire());
+    REQUIRE(next_event);
+    fault->signal();
+    CHECK(event->signaled() && !next_event->signaled());
+    next->signal();
+    CHECK(next_event->signaled());
+
+    const auto before_failure = nxrt::kernel::handle_count();
+    nxrt::services::amctl::set_gpu_error_event_provider([](uint32_t*) { return nxrt::kernel::kOutOfHandles; });
+    CHECK_EQ(result_of(a.call(a.functions, 130)), nxrt::kernel::kOutOfHandles);
+    nxrt::services::amctl::set_gpu_error_event_provider([](uint32_t*) { return 0u; });
+    CHECK_EQ(result_of(a.call(a.functions, 130)), nxrt::kernel::kInvalidState);
+    nxrt::services::amctl::set_gpu_error_event_provider([](uint32_t* out) {
+        auto writable = std::make_shared<nxrt::kernel::KEvent>();
+        writable->writable = true;
+        *out = nxrt::kernel::handle_add(writable);
+        return 0u;
+    });
+    CHECK_EQ(result_of(a.call(a.functions, 130)), nxrt::kernel::kInvalidState);
+    CHECK_EQ(nxrt::kernel::handle_count(), before_failure);
 }
 
 NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_changes) {

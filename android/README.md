@@ -93,6 +93,20 @@ copy or physical Android clock control. Unknown methods still fail explicitly.
 This is a bounded applet/performance implementation, not exhaustive SDK
 interface coverage.
 
+The embedding can bind AM `GetGpuErrorDetectedSystemEvent` to the real Vulkan
+Device-loss producer using `android/graphics/gpu_error_events.h`. Acquisitions
+without an active source fail explicitly; healthy Devices produce unsignaled
+readable manual-clear events and actual device loss latches them. Surface
+loss and unsupported operations do not stand in for GPU faults. GPU-abort
+delay control and `OpenMyGpuErrorHandler` remain unavailable.
+
+`register_language_settings_service()` opts into only the read-only `set`
+language/region commands 0–6, using the configured virtual application profile.
+Language-code output is capped to 15/18 entries and copied while holding the
+POSIX memory lock after validating owned, committed writable pages. Invalid
+arguments or output mappings fail rather than touching host memory. No
+`set:sys` registration, fabricated firmware or device identity is included.
+
 `GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
 NVN renderer does not implement the console GraphicsSupervisor protocol.
 A host-SDK adapter must preserve allocator callbacks and establish its actual

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "nxrt/config.h"
@@ -157,6 +158,39 @@ void queue_message(uint32_t msg) {
 }
 
 #ifndef _WIN32
+struct GpuErrorProviderState {
+    std::mutex mutex;
+    amctl::GpuErrorEventProvider provider;
+};
+GpuErrorProviderState& gpu_error_provider() {
+    static GpuErrorProviderState state;
+    return state;
+}
+uint32_t copy_gpu_error_event(Response& rsp) {
+    amctl::GpuErrorEventProvider provider;
+    {
+        std::lock_guard lock(gpu_error_provider().mutex);
+        provider = gpu_error_provider().provider;
+    }
+    if (!provider) {
+        NXLOG_W("am", "GetGpuErrorDetectedSystemEvent: no guest GPU-error producer");
+        return kernel::kNotImplemented;
+    }
+    uint32_t handle = 0;
+    const auto result = provider(&handle);
+    if (result) {
+        NXLOG_W("am", "GetGpuErrorDetectedSystemEvent: producer failed (0x%x)", result);
+        return result;
+    }
+    const auto event = kernel::handle_as<kernel::KEvent>(handle);
+    if (!event || !event->state || event->writable) {
+        if (handle) kernel::handle_close(handle);
+        NXLOG_E("am", "GetGpuErrorDetectedSystemEvent: provider returned no readable event");
+        return kernel::kInvalidState;
+    }
+    rsp.out_copy.push_back(handle);
+    return 0;
+}
 uint32_t performance_mode_locked() { return st().performance_mode.value_or(st().docked ? 1u : 0u); }
 uint32_t performance_config_locked(uint32_t mode) {
     if (st().cpu_boost_mode == 1) return mode ? 0x92220009 : 0x9222000a;
@@ -1623,7 +1657,7 @@ ServicePtr make_application_functions() {
         });
         s.add_cmd(66, "InitializeGamePlayRecording", ignored("InitializeGamePlayRecording: no capture provider"));
         s.add_cmd(100, "InitializeApplicationCopyrightFrameBuffer", ignored("InitializeApplicationCopyrightFrameBuffer: no capture overlay provider"));
-        s.add_cmd(130, "GetGpuErrorDetectedSystemEvent", ignored("GetGpuErrorDetectedSystemEvent: no guest GPU-error producer"));
+        s.add_cmd(130, "GetGpuErrorDetectedSystemEvent", [](Request&, Response& rsp) { return copy_gpu_error_event(rsp); });
         s.add_cmd(140, "GetFriendInvitationStorageChannelEvent", ignored("GetFriendInvitationStorageChannelEvent: no notification producer"));
         s.add_cmd(141, "TryPopFromFriendInvitationStorageChannel", ignored("TryPopFromFriendInvitationStorageChannel: no notification producer"));
         s.add_cmd(150, "GetNotificationStorageChannelEvent", ignored("GetNotificationStorageChannelEvent: no notification producer"));
@@ -1758,6 +1792,9 @@ void register_am() {
 }
 
 void am_reset() {
+#ifndef _WIN32
+    amctl::set_gpu_error_event_provider({});
+#endif
     std::lock_guard<std::mutex> lk(mu());
 #ifndef _WIN32
     lifecycle::set_suspended(false);
@@ -1874,6 +1911,13 @@ bool in_focus() {
 }
 
 #ifndef _WIN32
+void set_gpu_error_event_provider(GpuErrorEventProvider provider) {
+    GpuErrorEventProvider old;
+    {
+        std::lock_guard lock(gpu_error_provider().mutex);
+        old = std::exchange(gpu_error_provider().provider, std::move(provider));
+    }
+}
 PerformanceSnapshot performance_snapshot() {
     std::lock_guard guard(mu());
     return {performance_mode_locked(), st().cpu_boost_mode,

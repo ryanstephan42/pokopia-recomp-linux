@@ -55,6 +55,7 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/network.cpp"
   "${runtime}/src/services/power.cpp"
   "${runtime}/src/services/random.cpp"
+  "${runtime}/src/services/settings.cpp"
   "${runtime}/src/services/time.cpp"
   "${runtime}/src/services/timezone.cpp")
 target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)

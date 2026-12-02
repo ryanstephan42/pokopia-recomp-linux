@@ -3,6 +3,7 @@
 // layers (window focus, settings UI) call to change console state. Implemented in the .cpp of the service named in each comment.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -30,6 +31,10 @@ uint32_t set_out_of_focus_suspending(bool enabled);
 bool docked();
 bool in_focus();
 #ifndef _WIN32
+// Embedding owns the live GPU-fault source. Success transfers a fresh readable
+// event handle; failure must not allocate one. Empty unbinds; AM reset unbinds.
+using GpuErrorEventProvider = std::function<uint32_t(uint32_t*)>;
+void set_gpu_error_event_provider(GpuErrorEventProvider provider);
 // Requested virtual performance profiles only; never measured Android clock rates.
 struct PerformanceSnapshot {
     uint32_t mode, cpu_boost_mode;

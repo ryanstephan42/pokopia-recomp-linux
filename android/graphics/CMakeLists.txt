@@ -23,6 +23,7 @@ endif()
 add_library(nxrt_android_graphics STATIC
   platform_window.cpp
   frame_events.cpp
+  gpu_error_events.cpp
   slice.cpp
   "${runtime}/src/diag/ftrace.cpp"
   "${runtime}/src/diag/gauge.cpp"

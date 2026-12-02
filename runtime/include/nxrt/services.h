@@ -38,6 +38,8 @@ void register_csrng_service();
 #ifndef _WIN32
 // Requested performance metadata shared with AM; no PSM/battery or host clock control.
 void register_power_service();
+// Read-only language/region queries on set; no set:sys firmware or identity stand-ins.
+bool register_language_settings_service();
 // POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
 // 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
 bool register_error_context_service(const std::string& directory);

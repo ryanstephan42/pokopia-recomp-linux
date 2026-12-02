@@ -563,8 +563,8 @@ bool protect(uint64_t addr, uint64_t size, Prot p) {
     std::vector<Change> changes{{base, first, last, {true, p}, {}}};
     return apply(changes);
 }
-bool is_mapped(uint64_t addr, uint64_t size) {
-    std::lock_guard lock(g_mutex);
+namespace {
+bool accessible_locked(uint64_t addr, uint64_t size, bool writable) {
     if (g_poisoned || addr >= posix::kAddressLimit || size > posix::kAddressLimit - addr) return false;
     if (!size) return true;
     const uint64_t end = addr + size;
@@ -574,10 +574,25 @@ bool is_mapped(uint64_t addr, uint64_t size) {
         if (!m) return false;
         if (reservation(m->kind)) return false;
         const uint64_t limit = std::min(end, base + m->size);
-        for (uint64_t page = (current - base) / host_page(); page < round_up(limit - base, host_page()) / host_page(); ++page)
-            if (!m->pages[page].committed || m->pages[page].prot == Prot::None) return false;
+        for (uint64_t page = (current - base) / host_page(); page < round_up(limit - base, host_page()) / host_page(); ++page) {
+            const auto& p = m->pages[page];
+            if (!p.committed || p.prot == Prot::None ||
+                (writable && p.prot != Prot::RW && p.prot != Prot::RWX)) return false;
+        }
         current = limit;
     }
+    return true;
+}
+}
+bool is_mapped(uint64_t addr, uint64_t size) {
+    std::lock_guard lock(g_mutex);
+    return accessible_locked(addr, size, false);
+}
+bool copy_to_guest(uint64_t addr, const void* source, uint64_t size) {
+    std::lock_guard lock(g_mutex);
+    if ((size && !source) || !accessible_locked(addr, size, true))
+        return fail("copy_to_guest", "range is not owned, committed writable memory or source is null");
+    if (size) std::memcpy(pointer(addr), source, size);
     return true;
 }
 uint64_t alloc_kernel(uint64_t size, uint64_t align) {

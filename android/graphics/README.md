@@ -112,6 +112,15 @@ embedding must revoke acquisitions and deactivate its adapter before Device
 destruction. This source has no guest-kernel dependency; the embedding owns
 guest event delivery and process/reset isolation.
 
+An embedding using AM may include `gpu_error_events.h` and construct
+`android_gfx::GpuErrorEvents` after its Device. It installs the process-wide
+AM application-functions 130 source: fresh readable manual-clear kernel events,
+initially unsignaled, latched on that Device's actual loss. Destroy the adapter
+before the Device. Revoked sources refuse new handles; old handles and
+in-flight callbacks cannot signal a replacement Device's events. AM reset
+unbinds the source, so a new application must explicitly bind its live Device.
+This does not implement GPU-abort delays or `OpenMyGpuErrorHandler`.
+
 ## Capability boundary
 
 Device creation requires Vulkan 1.3, dynamic rendering, synchronization2,
