@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.widget.TextView;
+import android.widget.Button;
 import android.widget.ScrollView;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -28,6 +29,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static native String runProof(String errorContextDirectory);
     private static native void submitHostState(boolean resumed, boolean focused, boolean surface);
     private static native String pollStatus();
+    private static native boolean installExitController();
+    private static native int requestExit();
+    private static volatile MainActivity currentActivity;
+    private static void finishForNativeExit() {
+        MainActivity activity = currentActivity;
+        if (activity != null) activity.runOnUiThread(activity::finishAndRemoveTask);
+    }
     private static boolean started;
     private static volatile String startupFailure;
     private static final ExecutorService controls = Executors.newSingleThreadExecutor(
@@ -87,12 +95,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         submit();
     }
     @Override public void onDestroy() {
+        if (currentActivity == this) currentActivity = null;
         ui.removeCallbacks(refresh);
         super.onDestroy();
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        currentActivity = this;
+        if (!installExitController())
+            throw new IllegalStateException("Own-process exit controller unavailable");
         if (getActionBar() != null) getActionBar().hide();
         output = new TextView(this);
         output.setTextColor(Color.BLACK);
@@ -119,6 +131,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
+        Button quit = new Button(this);
+        quit.setText("Quit");
+        quit.setOnClickListener(view -> controls.execute(() -> {
+            int result = requestExit();
+            if (result != 0) Log.e("PokopiaSynthetic", "Exit request failed: " + result);
+        }));
+        layout.addView(quit);
         SurfaceView surface = new SurfaceView(this);
         surface.getHolder().addCallback(this);
         layout.addView(surface, new LinearLayout.LayoutParams(

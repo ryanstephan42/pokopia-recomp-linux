@@ -52,6 +52,13 @@ It contains only the manifest/resources, dex entry point and `lib/arm64-v8a/libp
 Minimum Android is API 26; target is API 35. Native ELF load segments and uncompressed APK library offsets are 16 KiB
 aligned. `apksigner verify` and `zipalign` checks run as part of the build.
 
+The Activity installs the production own-process exit provider before guest
+execution. Its Quit button requests a host exit off the UI thread, respecting
+the applet's exit lock and fixed 15-second grace period. Guest AM Exit and
+ExitProcess terminate voluntarily without deferral. Native termination never
+waits for Java or guest teardown; Activity finish is best effort on an independent
+worker. Recreation and ordinary lifecycle destruction do not request exit.
+
 The same integration is available as a host test:
 
 ```sh

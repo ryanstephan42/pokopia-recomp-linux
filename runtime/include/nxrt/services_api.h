@@ -30,6 +30,8 @@ uint32_t set_out_of_focus_suspending(bool enabled);
 bool docked();
 bool in_focus();
 #ifndef _WIN32
+// Exit controller only: queue AppletMessage_ExitRequest (4), not termination itself.
+void notify_exit_request();
 // Last SetTerminateResult value for the embedding's guest-termination reporting.
 // Unset is distinct from ResultSuccess. Setting it does not request termination.
 std::optional<uint32_t> termination_result();

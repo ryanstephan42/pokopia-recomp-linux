@@ -36,12 +36,29 @@ POSIX applet `SetTerminateResult` retains the full Result as process-owned
 state, exposed by `amctl::termination_result()` for guest-termination reporting.
 It is a configured result, not an immediate exit request or evidence of failure.
 Unset and ResultSuccess are distinct; closing the IPC session does not erase it.
-This does not implement process exit or publish/upload diagnostics.
+This setting does not itself implement process exit or publish/upload diagnostics.
 
 POSIX `SetRestartMessageEnabled` controls the real resume notification
 subscription, not process relaunch. Only an enabled subscription queues
 `AppletMessage_Resume` (16) when cooperative suspension ends; disabling it
 does not prevent the actual resume, and a fresh process resets the flag.
+
+POSIX exit control requires an embedding-installed own-process termination
+provider. Without it, AM `Exit`/`LockExit`/`UnlockExit` are unsupported and
+`ExitProcess` is not registered. Explicit guest AM `Exit` and SVC `ExitProcess`
+terminate voluntarily, bypassing host-exit deferral. An explicit host quit while
+locked queues `AppletMessage_ExitRequest` (4) once and starts one monotonic
+15-second deadline. Unlocking ends the grace period; repeated requests or
+relocking cannot extend it. Locking alone never requests termination. The
+controller uses a lock setting, not an invented nesting counter.
+
+The Android embedding installs a real `_Exit` provider and an explicit Quit
+action. Its watchdog is independent of guest suspension/waits; best-effort
+Activity finish runs separately and cannot delay process termination. Guest
+cleanup belongs in the exit-message grace period: the controller does not join
+guest threads or promise a final Java callback before forced termination.
+Ordinary Activity recreation/destruction is not treated as an exit request.
+Android force-stop and low-memory kills remain non-interceptable.
 
 `GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
 NVN renderer does not implement the console GraphicsSupervisor protocol.

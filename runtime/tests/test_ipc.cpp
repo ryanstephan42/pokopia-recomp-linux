@@ -815,6 +815,24 @@ NXTEST(posix_restart_message_subscription_controls_actual_resume_notifications) 
     resume();
     CHECK(messages() == std::vector<uint32_t>({15, 15}));
 }
+
+NXTEST(posix_applet_exit_commands_refuse_missing_termination_provider) {
+    fresh();
+    nxrt::services::register_am();
+    const auto factory = get_service(connect("sm:"), "appletOE");
+    Buf wire;
+    CHECK_EQ(send_msg(wire, factory, cmif(0)), 0u);
+    auto reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    CHECK_EQ(send_msg(wire, reply.msg.move[0], cmif(1)), 0u);
+    reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto controller = reply.msg.move[0];
+    for (uint32_t command : {0u, 1u, 2u}) {
+        CHECK_EQ(send_msg(wire, controller, cmif(command)), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+    }
+}
 #endif
 
 NXTEST(sm_register_client_replies_ok) {

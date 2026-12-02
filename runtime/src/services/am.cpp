@@ -26,6 +26,9 @@
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/services_api.h"
+#ifndef _WIN32
+#include "nxrt/process_exit.h"
+#endif
 #include "services_internal.h"
 
 namespace nxrt::services {
@@ -506,14 +509,18 @@ ServicePtr make_self_controller() {
         });
         for (uint32_t id : {2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
             s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [](Request&, Response&) -> uint32_t { return 0; });
-        // Exit: the application asks to end. The run is ended by the graphics shell (src/gfx), which this library does not link, so
-        // here the request is logged and answered with success only.
+#ifdef _WIN32
         s.add_cmd(0, "Exit", [](Request&, Response&) -> uint32_t {
             NXLOG_W("am", "Exit requested by the application: nothing ends the run here (the shell is not linked into the services)");
             return 0;
         });
         s.add_cmd(1, "LockExit", ignored("LockExit"));
         s.add_cmd(2, "UnlockExit", ignored("UnlockExit"));
+#else
+        s.add_cmd(0, "Exit", [](Request&, Response&) { return process_exit::exit_guest(); });
+        s.add_cmd(1, "LockExit", [](Request&, Response&) { return process_exit::lock(); });
+        s.add_cmd(2, "UnlockExit", [](Request&, Response&) { return process_exit::unlock(); });
+#endif
         s.add_cmd(3, "EnterFatalSection", ignored("EnterFatalSection"));
         s.add_cmd(4, "LeaveFatalSection", ignored("LeaveFatalSection"));
         s.add_cmd(9, "GetLibraryAppletLaunchableEvent", [](Request&, Response& rsp) -> uint32_t {
@@ -1598,6 +1605,12 @@ bool prompt_enabled() { return prompt_flag().load(); }
 }  // namespace swkbdui
 
 namespace amctl {
+#ifndef _WIN32
+void notify_exit_request() {
+    std::lock_guard guard(mu());
+    queue_message(4);
+}
+#endif
 
 void set_docked(bool docked) {
     std::lock_guard<std::mutex> lk(mu());

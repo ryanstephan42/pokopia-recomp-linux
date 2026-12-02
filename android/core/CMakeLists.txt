@@ -18,6 +18,7 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/core/abi_glue.cpp"
   "${runtime}/src/core/hooks.cpp"
   "${runtime}/src/core/lifecycle.cpp"
+  "${runtime}/src/core/process_exit.cpp"
   "${runtime}/src/eh/catch_call.cpp"
   "${runtime}/src/eh/unwind.cpp"
   "${runtime}/src/eh/typeinfo.cpp"
