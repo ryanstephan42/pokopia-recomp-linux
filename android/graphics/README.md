@@ -141,6 +141,10 @@ must set `[nvn] shader_cache` / `NXRT_NVN_SHADER_CACHE`.
 Windows guard-page write-watch is explicitly unavailable. Existing untracked
 shadow pools copy on every use and write GPU changes back to guest memory;
 the full probe checks repeated CPU modifications and real GPU writeback.
+Each shadow page retains the previous writeback dependency when another
+submission records a write to that page. Copying fresh CPU data waits for and
+retires the older GPU result first; retiring it must not clear the newer write.
+The probe also chains partial writes and copies on one page across submissions.
 The shadow completion worker restarts after backend teardown/reconstruction.
 Unsafe asynchronous texture preparation and texture-edit fault probing remain
 unavailable; synchronous preparation is retained.

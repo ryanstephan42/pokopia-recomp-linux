@@ -153,6 +153,22 @@ const void* subgroup32_info(VkShaderStageFlagBits stage);
 // [nvn] skip_fs_cycle (nvn_replay.cpp): the current phase (0 = none skipped, -1 = off); mid: in the middle of the phase.
 int skip_cycle_phase(bool* mid);
 
+// Recording a new write must not erase the older GPU result a CPU copy still has to wait for.
+struct ShadowWriteDependency {
+    uint64_t latest = 0, previous = 0;
+    void note(uint64_t serial) {
+        if (latest != serial) { previous = latest; latest = serial; }
+    }
+    uint64_t before(uint64_t serial) const {
+        if (latest && latest < serial) return latest;
+        return previous < serial ? previous : 0;
+    }
+    void retire(uint64_t done) {
+        if (latest <= done) latest = 0;
+        if (previous <= done) previous = 0;
+    }
+};
+
 void shadow_before_submit(VkCommandBuffer cb, uint64_t serial);
 // Any thread, from read_completed before a serial is published as done: writes back the results of the submissions done by then.
 void shadow_retire(uint64_t done);

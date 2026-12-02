@@ -60,6 +60,24 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
             if (value != iteration) return fail("NVN GPU buffer clear did not write back to guest memory");
         }
     }
+    const auto shared_page = app.make_buffer(128, nullptr, 4096);
+    for (uint32_t iteration = 1; iteration <= 8; ++iteration) {
+        std::memset(shared_page.ptr, 0, shared_page.size);
+        api.nvnCommandBufferBeginRecording(cb);
+        api.nvnCommandBufferClearBuffer(cb, shared_page.address, shared_page.size, iteration);
+        if (!app.end_and_submit(*command)) return fail("NVN chained clear recording failed");
+        api.nvnCommandBufferBeginRecording(cb);
+        api.nvnCommandBufferClearBuffer(cb, shared_page.address, 16, iteration + 1);
+        api.nvnCommandBufferCopyBufferToBuffer(cb, shared_page.address + 16, shared_page.address + 64, 48, 0);
+        if (!app.end_and_submit(*command)) return fail("NVN chained copy recording failed");
+        app.finish();
+        for (size_t word = 0; word < shared_page.size / sizeof(uint32_t); ++word) {
+            uint32_t value;
+            std::memcpy(&value, shared_page.ptr + word * sizeof(value), sizeof(value));
+            if (value != (word < 4 ? iteration + 1 : iteration))
+                return fail("NVN same-page partial write destroyed an earlier GPU result");
+        }
+    }
     const size_t event_offset = app.pool_main->take(64, 64);
     NVNeventBuilder builder;
     api.nvnEventBuilderSetDefaults(&builder);
@@ -96,7 +114,7 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     if (nvn::abi::mismatches() || app.validation().errors) return fail("NVN ABI mismatch or Vulkan validation error");
     if (stats.unsupported_ops || stats.missing_handles || stats.unresolved_addresses)
         return fail("NVN replay encountered unsupported operations, missing handles or unresolved GPU addresses");
-    NXLOG_I("android.nvn", "GUEST_NVN_CLEAR_PASS %ux%u pixels=%zu wrong=0 submits=%llu clears=%llu actual_presents=%llu; repeated_buffer_copy/clear_writeback/event_atomics=PASS",
+    NXLOG_I("android.nvn", "GUEST_NVN_CLEAR_PASS %ux%u pixels=%zu wrong=0 submits=%llu clears=%llu actual_presents=%llu; repeated_buffer_copy/clear_writeback/same_page_dependencies/event_atomics=PASS",
             app.width, app.height, pixels.size() / 4, static_cast<unsigned long long>(stats.submits),
             static_cast<unsigned long long>(stats.clears), static_cast<unsigned long long>(presentation.presents_succeeded));
     return true;

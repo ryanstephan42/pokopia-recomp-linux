@@ -2,6 +2,7 @@
 #include "guest_scene.h"
 #include "platform_window.h"
 #include "nvn_app.h"
+#include "nvn_gpu_internal.h"
 #include "astc2bc7.h"
 #include "nxrt/ftrace.h"
 
@@ -9,6 +10,22 @@
 #include <cstdlib>
 
 int main() {
+    nxrt::nvn::be::gpu::ShadowWriteDependency page;
+    page.note(11);
+    page.note(12);
+    page.note(12);
+    if (page.before(12) != 11) {
+        std::fputs("FAIL: recording another write erased the unretired shadow-copy dependency\n", stderr);
+        return 1;
+    }
+    page.retire(11);
+    if (page.before(12) || page.before(13) != 12) return 1;
+    page.note(13);
+    if (page.before(13) != 12) return 1;
+    page.retire(13);
+    page.note(14);
+    if (page.before(14) || page.before(15) != 14) return 1;
+    std::puts("PASS: shadow dependencies survive same-page writes, duplicate recording and partial retirement");
     struct Trace {
         Trace() { nxrt::ft::start_from_config(); }
         ~Trace() { nxrt::ft::stop(); }
