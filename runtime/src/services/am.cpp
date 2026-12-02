@@ -97,6 +97,7 @@ struct AmState {
     std::array<uint8_t, 3> focus_flags{0, 0, 1};
     bool suspending = false;
     uint64_t tick_base_ns = 0;
+    std::optional<uint32_t> terminate_result;
 #endif
     bool operation_notify = false;                     // SetOperationModeChangedNotification
     bool performance_notify = false;                   // SetPerformanceModeChangedNotification
@@ -1297,7 +1298,19 @@ ServicePtr make_application_functions() {
             rsp.push<uint64_t>(language_code_u64(desired_language()));
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(22, "SetTerminateResult", ignored("SetTerminateResult"));
+#else
+        s.add_cmd(22, "SetTerminateResult", [](Request& req, Response&) -> uint32_t {
+            const auto result = req.arg<uint32_t>(0);
+            {
+                std::lock_guard lock(mu());
+                st().terminate_result = result;
+            }
+            NXLOG_I("am", "SetTerminateResult: retained Result 0x%08x for application termination", result);
+            return 0;
+        });
+#endif
 #ifdef _WIN32
         s.add_cmd(320, "Cmd320", ignored("IApplicationFunctions Cmd320", 2));
         s.add_cmd(321, "Cmd321", ignored("IApplicationFunctions Cmd321", 1));
@@ -1652,6 +1665,13 @@ bool in_focus() {
     std::lock_guard<std::mutex> lk(mu());
     return st().focus == kFocusInFocus;
 }
+
+#ifndef _WIN32
+std::optional<uint32_t> termination_result() {
+    std::lock_guard lock(mu());
+    return st().terminate_result;
+}
+#endif
 
 }  // namespace amctl
 

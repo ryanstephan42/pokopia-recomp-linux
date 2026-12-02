@@ -24,6 +24,12 @@ The portable permission SVCs also enforce module-data permission locks and repor
 their exact subranges through QueryMemory. Unsupported cache-attribute policies
 remain explicit errors. Windows retains its existing shared-view behavior.
 
+POSIX applet `SetTerminateResult` retains the full Result as process-owned
+state, exposed by `amctl::termination_result()` for guest-termination reporting.
+It is a configured result, not an immediate exit request or evidence of failure.
+Unset and ResultSuccess are distinct; closing the IPC session does not erase it.
+This does not implement process exit or publish/upload diagnostics.
+
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
 every truncated input prefix, undersized output, and a descriptor address outside

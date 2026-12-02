@@ -581,6 +581,33 @@ NXTEST(posix_shared_memory_views_are_coherent_owned_and_independently_unmapped) 
     CHECK_EQ(call(0x14, handle, second, 0x1000), 0u);
     CHECK_EQ(*server, 31u);
 }
+
+NXTEST(applet_termination_result_is_owned_process_state_not_an_exit_request) {
+    fresh();
+    nxrt::services::register_am();
+    CHECK(!nxrt::services::amctl::termination_result().has_value());
+    const auto factory = get_service(connect("sm:"), "appletOE");
+    Buf wire;
+    CHECK_EQ(send_msg(wire, factory, cmif(0)), 0u);
+    auto reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto proxy = reply.msg.move[0];
+    CHECK_EQ(send_msg(wire, proxy, cmif(20)), 0u);
+    reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto functions = reply.msg.move[0];
+    for (const uint32_t result : {0x8100207bu, 0u}) {
+        CHECK_EQ(send_msg(wire, functions, cmif(22, pack(result))), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), 0u);
+        const auto retained = nxrt::services::amctl::termination_result();
+        REQUIRE(retained.has_value());
+        CHECK_EQ(*retained, result);
+    }
+    nxrt::kernel::handle_close(functions);
+    nxrt::kernel::handle_close(proxy);
+    nxrt::kernel::handle_close(factory);
+    CHECK(nxrt::services::amctl::termination_result() == 0u);
+}
 #endif
 
 NXTEST(sm_register_client_replies_ok) {

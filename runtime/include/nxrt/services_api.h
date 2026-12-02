@@ -3,6 +3,7 @@
 // layers (window focus, settings UI) call to change console state. Implemented in the .cpp of the service named in each comment.
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace nxrt::services {
@@ -28,6 +29,11 @@ uint32_t set_focus_handling_mode(uint8_t first, uint8_t second, uint8_t third);
 uint32_t set_out_of_focus_suspending(bool enabled);
 bool docked();
 bool in_focus();
+#ifndef _WIN32
+// Last SetTerminateResult value for the embedding's guest-termination reporting.
+// Unset is distinct from ResultSuccess. Setting it does not request termination.
+std::optional<uint32_t> termination_result();
+#endif
 }  // namespace amctl
 
 // ---- the software keyboard library applet (am.cpp, swkbd_prompt.cpp) ---------------------------------------------------------------
