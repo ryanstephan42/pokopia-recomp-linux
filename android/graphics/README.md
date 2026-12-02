@@ -153,6 +153,14 @@ a smaller Vulkan uniform range emits an explicit shader-path error, even
 though a clear/present proof can pass. None of these corrections opens the
 game graphics-boot gate.
 
+On POSIX both NVN lookup routes return null, with diagnostics, for known but
+unimplemented entrypoints as well as unknown names. Legacy `unknown=stub`
+cannot enable logging-success placeholders. Direct calls to preinstalled
+unimplemented HLE thunks trap. Registered implementations, including NVN2-only
+extra names, remain callable. This checks registration availability, not
+every operation inside a registered function: unsupported replay still needs
+the caller's existing failure sink. Windows retains its legacy shell policy.
+
 ## Software-only host check
 
 ```sh
