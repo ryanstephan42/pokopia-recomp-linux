@@ -29,6 +29,38 @@ int main() {
             std::fprintf(stderr, "FAIL: production guest NVN: %s %s\n", app.error.c_str(), error.c_str());
             return 1;
         }
+        auto command = app.make_cmdbuf();
+        if (!command) return 1;
+        auto* cb = command->obj.get();
+        auto& api = app.api;
+        api.nvnCommandBufferBeginRecording(cb);
+        const auto before = nxrt::nvn::backend_stats().unsupported_ops;
+        api.nvnCommandBufferBindSeparateTextures(cb, NVN_SHADER_STAGE_VERTEX, 0, 0, nullptr);
+        api.nvnCommandBufferBindSeparateSamplers(cb, NVN_SHADER_STAGE_VERTEX, 0, 0, nullptr);
+        if (nxrt::nvn::backend_stats().unsupported_ops != before) {
+            std::fputs("FAIL: zero-count separate binds reported unsupported work\n", stderr);
+            return 1;
+        }
+        const NVNseparateTextureHandle texture{0x12};
+        const NVNseparateSamplerHandle sampler{0x34};
+        api.nvnCommandBufferBindSeparateTexture(cb, NVN_SHADER_STAGE_VERTEX, 0, NVNseparateTextureHandle{0});
+        api.nvnCommandBufferBindSeparateSampler(cb, NVN_SHADER_STAGE_VERTEX, 0, NVNseparateSamplerHandle{0});
+        api.nvnCommandBufferBindSeparateTextures(cb, NVN_SHADER_STAGE_VERTEX, 0, 1, &texture);
+        api.nvnCommandBufferBindSeparateSamplers(cb, NVN_SHADER_STAGE_VERTEX, 0, 1, &sampler);
+        const std::string unsupported = nxrt::nvn::backend_unsupported_report();
+        const char* names[] = {"nvnCommandBufferBindSeparateTexture", "nvnCommandBufferBindSeparateSampler",
+                               "nvnCommandBufferBindSeparateTextures", "nvnCommandBufferBindSeparateSamplers"};
+        for (const char* name : names)
+            if (unsupported.find(std::string(name) + ": 1\n") == std::string::npos) {
+                std::fprintf(stderr, "FAIL: missing separate-bind unsupported report for %s\n", name);
+                return 1;
+            }
+        if (nxrt::nvn::backend_stats().unsupported_ops != before + 4 || !app.end_and_submit(*command)) {
+            std::fputs("FAIL: separate binds silently succeeded or their rejected recording failed\n", stderr);
+            return 1;
+        }
+        app.finish();
+        std::puts("PASS: nonempty separate binds report all four unsupported operations; zero-count binds remain no-ops");
         app.shutdown();
         if (nxrt::nvn::backend_installed() || nxrt::nvn::backend_can_present()) {
             std::fputs("FAIL: NVN readiness survived backend teardown\n", stderr);

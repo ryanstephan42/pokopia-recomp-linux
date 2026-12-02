@@ -15,6 +15,8 @@ namespace nxrt::nvn::be::gpu {
 bool active();
 // True when the Vulkan back end can show debug labels (VK_EXT_debug_utils): the debug group commands are recorded only then. The stub reports false.
 bool debug_labels();
+// Any thread. Count/report an unsupported operation; still log explicitly without a backend.
+void note_unsupported(const char* what);
 
 // ---- submission --------------------------------------------------------------------------------------------------------
 // Replays the lists on the render thread, in order, and returns when the commands are recorded into Vulkan (not when the GPU

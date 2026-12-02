@@ -399,11 +399,17 @@ uint64_t poll_completed() { return g ? read_completed() : 0; }
 uint64_t current_serial() { return g ? (g->recording ? g->recording : g->submitted) : 0; }
 
 void note_unsupported(const char* what) {
-    if (!g) return;
+    if (!g) {
+        NXLOG_W(kTag, "not implemented, skipped: %s (no NVN backend)", what);
+        return;
+    }
     g->ctr.unsupported_ops.fetch_add(1);
-    std::lock_guard<std::mutex> lk(g->unsupported_mu);
-    uint64_t& n = g->unsupported[what];
-    if (n++ == 0) NXLOG_W(kTag, "not implemented, skipped: %s", what);
+    bool first;
+    {
+        std::lock_guard<std::mutex> lk(g->unsupported_mu);
+        first = g->unsupported[what]++ == 0;
+    }
+    if (first) NXLOG_W(kTag, "not implemented, skipped: %s", what);
 }
 
 void defer_destroy(std::function<void()> fn) {

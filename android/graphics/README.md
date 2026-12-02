@@ -161,7 +161,10 @@ cannot enable logging-success placeholders. Direct calls to preinstalled
 unimplemented HLE thunks trap. Registered implementations, including NVN2-only
 extra names, remain callable. This checks registration availability, not
 every operation inside a registered function: unsupported replay still needs
-the caller's existing failure sink. Windows retains its legacy shell policy.
+the caller's existing failure sink. Nonempty separate texture/sampler binds
+now use that same unsupported-operation counter/report immediately, including
+single zero-handle binds; zero-count bulk binds remain genuine no-ops.
+Windows retains its legacy shell lookup policy.
 
 ## Software-only host check
 

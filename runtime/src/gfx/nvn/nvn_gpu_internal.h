@@ -42,8 +42,6 @@ struct Counters {
 };
 Counters& counters();
 Counters* counters_if();   // null before the GPU is up
-// An operation the back end does not implement was skipped: logged the first time per name, counted for the report.
-void note_unsupported(const char* what);
 std::string unsupported_report();
 
 // Runs fn on the render thread and waits for it. From the render thread itself it just calls fn.
