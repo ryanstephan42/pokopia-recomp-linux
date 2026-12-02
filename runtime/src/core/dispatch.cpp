@@ -2,6 +2,7 @@
 // Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and
 // SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, logging stub for unknown imports).
 #include "nxrt/dispatch.h"
+#include "nxrt/lifecycle.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -94,6 +95,7 @@ ByHost g_byhost;
 struct Thunk {
     std::string name;
     HleFn fn = nullptr;       // null: logging stub
+    bool guest_unwind = false;
     std::atomic<uint64_t> calls{0};
     std::atomic<int> ft_zone{-1};   // frame trace zone ("hle:<name>"), registered on the first slow call
 };
@@ -197,7 +199,7 @@ uint64_t guest_function_of(uint64_t host_rip) {
 
 // ---- HLE thunks -----------------------------------------------------------------------------------------------------
 
-uint64_t hle_register(const char* name, HleFn fn) {
+uint64_t hle_register(const char* name, HleFn fn, bool guest_unwind) {
     std::lock_guard<std::mutex> lk(g_hle_lock);
     if (g_thunks.capacity() < kMaxThunks) g_thunks.reserve(kMaxThunks);   // never reallocates: dispatch reads without the lock
     auto it = g_thunk_by_name.find(name);
@@ -216,6 +218,7 @@ uint64_t hle_register(const char* name, HleFn fn) {
         g_thunk_count.store(g_thunks.size(), std::memory_order_release);
     }
     g_thunks[i]->fn = fn;
+    g_thunks[i]->guest_unwind = guest_unwind;
     return mem::kHleBase + i * 16;
 }
 
@@ -315,6 +318,9 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
     }
     if (hle_is_thunk(addr)) {
         Thunk& t = *g_thunks[thunk_index(addr)];
+#ifndef _WIN32
+        lifecycle::Boundary boundary(t.guest_unwind ? lifecycle::BoundaryKind::GuestUnwind : lifecycle::BoundaryKind::Protected);
+#endif
         t.calls.fetch_add(1, std::memory_order_relaxed);
         const char* saved = t_hle_name;
         t_hle_name = t.name.c_str();

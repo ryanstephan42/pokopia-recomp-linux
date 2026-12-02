@@ -46,27 +46,6 @@ void svc_exit_process(::Ctx* c) {
     ExitProcess(0);
 }
 
-void svc_create_thread(::Ctx* c) {            // x1 entry, x2 arg, x3 stack top, w4 priority, w5 core -> x1 handle
-    int32_t prio = static_cast<int32_t>(X(c, 4)), core = static_cast<int32_t>(X(c, 5));
-    if (prio < 0 || prio > 63) return svc_ret(c, kInvalidPriority);
-    if (core != -2 && (core < 0 || core > 7)) return svc_ret(c, kInvalidCoreId);
-    ThreadParams p;
-    p.entry = X(c, 1);
-    p.arg = X(c, 2);
-    p.stack_top = X(c, 3);
-    p.prio = prio;
-    p.core = core;
-    uint32_t h = thread_create(p);
-    if (!h) return svc_ret(c, kOutOfResource);
-    NXLOG_D("svc", "CreateThread entry %s prio %d core %d -> handle 0x%x", module_describe(p.entry).c_str(), prio, core, h);
-    X(c, 1) = h;
-    svc_ret(c, kOk);
-}
-
-void svc_start_thread(::Ctx* c) { svc_ret(c, thread_start(static_cast<uint32_t>(X(c, 0)))); }
-
-void svc_exit_thread(::Ctx*) { thread_exit(); }
-
 void svc_sleep_thread(::Ctx* c) {              // x0 ns (0, -1, -2 = yield variants)
     int64_t ns = static_cast<int64_t>(X(c, 0));
     if (ns > 0) sleep_ns(ns);
@@ -85,32 +64,6 @@ void svc_get_thread_core_mask(::Ctx* c) {      // w2 handle -> w1 ideal core, x2
     if (!t) return svc_ret(c, kInvalidHandle);
     X(c, 1) = static_cast<uint32_t>(t->ideal_core);
     X(c, 2) = t->core_mask;
-    svc_ret(c, kOk);
-}
-
-void svc_set_thread_core_mask(::Ctx* c) {      // w0 handle, w1 ideal core (0..3, -1 do not care, -2 process default, -3 keep), x2 mask
-    auto t = handle_as<KThread>(static_cast<uint32_t>(X(c, 0)));
-    auto fail = [&](uint32_t r) {
-        NXLOG_W("svc", "SetThreadCoreMask(0x%x, ideal %d, mask 0x%llx) failed: 0x%x", static_cast<uint32_t>(X(c, 0)), static_cast<int32_t>(X(c, 1)),
-                static_cast<unsigned long long>(X(c, 2)), r);
-        return svc_ret(c, r);
-    };
-    if (!t) {
-        NXLOG_W("svc", "SetThreadCoreMask(0x%x, ideal %d, mask 0x%llx): not a thread handle", static_cast<uint32_t>(X(c, 0)), static_cast<int32_t>(X(c, 1)),
-                static_cast<unsigned long long>(X(c, 2)));
-        return svc_ret(c, kInvalidHandle);
-    }
-    int32_t ideal = static_cast<int32_t>(X(c, 1));
-    uint64_t mask = X(c, 2);
-    if (ideal == -3) {                                   // keep the ideal core, replace the mask
-        if (!mask) return fail(kInvalidCombination);
-        ideal = t->ideal_core;
-    } else if (ideal != -2 && (ideal < -1 || ideal > 7)) {              // -1 = IdealCoreDontCare: only the mask matters
-        return fail(kInvalidCoreId);
-    } else if (!mask) {
-        return fail(kInvalidCombination);
-    }
-    if (!thread_set_core_mask(*t, ideal, mask)) return fail(kInvalidCombination);
     svc_ret(c, kOk);
 }
 
@@ -163,18 +116,6 @@ void svc_create_event(::Ctx* c) {              // -> w1 write handle, w2 read ha
     X(c, 1) = hw;
     X(c, 2) = hr;
     svc_ret(c, kOk);
-}
-
-void svc_wait_synchronization(::Ctx* c) {      // x1 handles*, w2 count, x3 timeout -> w1 index
-    int32_t index = -1;
-    uint32_t count = static_cast<uint32_t>(X(c, 2));
-    if (count > 0x40) return svc_ret(c, kOutOfRange);
-    uint32_t handles[0x40];
-    if (count && !mem::is_mapped(X(c, 1), count * 4ull)) return svc_ret(c, kInvalidPointer);
-    for (uint32_t i = 0; i < count; i++) handles[i] = *reinterpret_cast<uint32_t*>(X(c, 1) + 4 * i);
-    uint32_t rc = wait_synchronization(handles, static_cast<int32_t>(count), static_cast<int64_t>(X(c, 3)), &index);
-    X(c, 1) = static_cast<uint32_t>(index);
-    svc_ret(c, rc);
 }
 
 void svc_cancel_synchronization(::Ctx* c) { svc_ret(c, cancel_synchronization(static_cast<uint32_t>(X(c, 0)))); }
@@ -230,20 +171,16 @@ void svc_return_from_exception(::Ctx* c) {
 
 void svc_register_thread_group() {
     svc_register(0x07, svc_exit_process);
-    svc_register(0x08, svc_create_thread);
-    svc_register(0x09, svc_start_thread);
-    svc_register(0x0A, svc_exit_thread);
+    svc_register_thread_core_group();
     svc_register(0x0B, svc_sleep_thread);
     svc_register_thread_query_group();
     svc_register(0x0D, svc_set_thread_priority);
     svc_register(0x0E, svc_get_thread_core_mask);
-    svc_register(0x0F, svc_set_thread_core_mask);
     svc_register(0x10, svc_get_current_processor_number);
     svc_register(0x11, svc_signal_event);
     svc_register(0x12, svc_clear_event);
     svc_register(0x16, svc_close_handle);
     svc_register(0x17, svc_reset_signal);
-    svc_register(0x18, svc_wait_synchronization);
     svc_register(0x19, svc_cancel_synchronization);
     svc_register(0x1A, svc_arbitrate_lock);
     svc_register(0x1B, svc_arbitrate_unlock);

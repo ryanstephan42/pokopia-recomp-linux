@@ -2,8 +2,6 @@
 // HIPC/CMIF service framework: sessions, sm:, stub services, domains, TIPC, control messages and the SVC entry points.
 #include "test_framework.h"
 
-#include <malloc.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -18,6 +16,10 @@
 #include "nxrt/hipc.h"
 #include "nxrt/ipc.h"
 #include "nxrt/kernel.h"
+#include "nxrt/memory.h"
+#include "nxrt/log.h"
+#include "nxrt/services.h"
+#include "nxrt/services_api.h"
 #include "nxrt/svc.h"
 
 NXTEST_GROUP(ipc)
@@ -42,12 +44,18 @@ uint32_t g_copy_handle = 0;   // handed back as a copy handle by test:svc comman
 
 // A 16-byte aligned 0x1000-byte message buffer, like the TLS region.
 struct Buf {
-    uint32_t* p;
-    Buf() : p(static_cast<uint32_t*>(_aligned_malloc(0x1000, 16))) { std::memset(p, 0, 0x1000); }
-    ~Buf() { _aligned_free(p); }
+    alignas(16) uint32_t storage[0x1000 / sizeof(uint32_t)]{};
+    uint32_t* p = storage;
+    Buf() = default;
     Buf(const Buf&) = delete;
     Buf& operator=(const Buf&) = delete;
     uint64_t addr() const { return reinterpret_cast<uint64_t>(p); }
+};
+
+struct GuestPage {
+    bool was_initialized = nxrt::mem::initialised();
+    uint64_t addr = nxrt::mem::alloc_kernel(0x1000);
+    ~GuestPage() { if (!was_initialized) nxrt::mem::shutdown(); }
 };
 
 template <class T>
@@ -293,18 +301,97 @@ NXTEST(buffers_round_trip_through_a_and_b) {
     fresh();
     const uint32_t h = get_service(connect("sm:"), "test:svc");
     REQUIRE(h != 0);
-    std::vector<char> src = {'h', 'e', 'l', 'l', 'o', ',', ' ', 'n', 'x', 'r', 't'};
-    std::vector<char> dst(src.size(), 0);
-    CHECK_MSG(reinterpret_cast<uint64_t>(src.data()) < kAddr39 && reinterpret_cast<uint64_t>(dst.data()) < kAddr39,
-              "host buffers above 39 bits cannot be described in a message");
+    GuestPage page;
+    REQUIRE(page.addr != 0);
+    constexpr char src[] = "hello, nxrt";
+    constexpr size_t size = sizeof(src) - 1;
+    std::memcpy(reinterpret_cast<void*>(page.addr), src, size);
+    const uint64_t dst = page.addr + 0x100;
+    CHECK(page.addr < kAddr39 && dst < kAddr39);
     Message m = cmif(6);
-    m.send.push_back(BufDesc{reinterpret_cast<uint64_t>(src.data()), src.size(), 0});
-    m.recv.push_back(BufDesc{reinterpret_cast<uint64_t>(dst.data()), dst.size(), 0});
+    m.send.push_back(BufDesc{page.addr, size, 0});
+    m.recv.push_back(BufDesc{dst, size, 0});
     Buf b;
     CHECK_EQ(send_msg(b, h, m), 0u);
     Reply r = reply_of(b);
     CHECK_EQ(result_of(r), 0u);
-    CHECK(std::string(dst.begin(), dst.end()) == "HELLO, NXRT");
+    CHECK(std::string(reinterpret_cast<const char*>(dst), size) == "HELLO, NXRT");
+}
+
+NXTEST(real_log_service_opens_logger_and_emits_packet) {
+    fresh();
+    nxrt::services::register_log_service();
+    const uint32_t lm = get_service(connect("sm:"), "lm");
+    REQUIRE(lm != 0);
+    Buf b;
+    CHECK_EQ(send_msg(b, lm, cmif(0, pack(uint64_t{7}))), 0u);
+    Reply opened = reply_of(b);
+    REQUIRE(opened.ok && opened.msg.move.size() == 1);
+    const uint32_t logger = opened.msg.move[0];
+    GuestPage page;
+    REQUIRE(page.addr != 0);
+    auto* packet = reinterpret_cast<uint8_t*>(page.addr);
+    std::memset(packet, 0, 0x1000);
+    packet[0x10] = 3;   // Head | Tail
+    packet[0x12] = 2;   // Warn
+    constexpr char text[] = "asset-free logger";
+    const uint32_t payload = 2 + sizeof(text) - 1;
+    std::memcpy(packet + 0x14, &payload, 4);
+    packet[0x18] = 2;   // TextLog chunk
+    packet[0x19] = sizeof(text) - 1;
+    std::memcpy(packet + 0x1a, text, sizeof(text) - 1);
+    Message m = cmif(0);
+    m.send.push_back(BufDesc{page.addr, 0x18 + payload, 0});
+    std::vector<std::string> lines;
+    nxrt::log_set_sink([](nxrt::LogLevel, const char* line, void* user) {
+        static_cast<std::vector<std::string>*>(user)->emplace_back(line);
+    }, &lines);
+    CHECK_EQ(send_msg(b, logger, m), 0u);
+    nxrt::log_set_sink(nullptr, nullptr);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.find("guestlog") != std::string::npos && line.find("asset-free logger") != std::string::npos;
+    }));
+    CHECK(nxrt::ipc::stub_names_requested().empty());
+}
+
+NXTEST(real_applet_proxy_exposes_focus_and_rejects_unported_controls) {
+    fresh();
+    nxrt::services::register_am();
+    const uint32_t applet = get_service(connect("sm:"), "appletOE");
+    Buf b;
+    CHECK_EQ(send_msg(b, applet, cmif(0)), 0u);
+    Reply opened = reply_of(b);
+    REQUIRE(opened.ok && opened.msg.move.size() == 1);
+    const uint32_t proxy = opened.msg.move[0];
+    CHECK_EQ(send_msg(b, proxy, cmif(0)), 0u);
+    Reply common = reply_of(b);
+    REQUIRE(common.ok && common.msg.move.size() == 1);
+#ifndef _WIN32
+    CHECK_EQ(send_msg(b, proxy, cmif(2)), 0u);
+    Reply window = reply_of(b);
+    REQUIRE(window.ok && window.msg.move.size() == 1);
+    CHECK_EQ(send_msg(b, window.msg.move[0], cmif(10)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kNotImplemented);
+    nxrt::services::amctl::set_focus(true);
+    CHECK_EQ(send_msg(b, window.msg.move[0], cmif(10)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    nxrt::services::amctl::set_focus(false);
+    CHECK_EQ(send_msg(b, window.msg.move[0], cmif(10)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kInvalidState);
+    nxrt::services::amctl::set_focus(true);
+#endif
+    CHECK_EQ(send_msg(b, common.msg.move[0], cmif(9)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    CHECK_EQ(at32(reply_of(b).msg.raw, 16) & 0xff, 1u); // InFocus
+#ifndef _WIN32
+    CHECK_EQ(send_msg(b, proxy, cmif(1)), 0u);
+    Reply controller = reply_of(b);
+    REQUIRE(controller.ok && controller.msg.move.size() == 1);
+    CHECK_EQ(send_msg(b, controller.msg.move[0], cmif(10, pack(uint32_t{0}))), 0u);
+    CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kNotImplemented);
+#endif
+    CHECK(nxrt::ipc::stub_names_requested().empty());
 }
 
 NXTEST(returned_object_is_a_session_and_copy_handle_comes_back) {

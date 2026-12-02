@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lifted_ipc.h"
+#include "lifecycle_fixture.h"
 #include "nxrt/diag.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/hipc.h"
 #include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -22,6 +24,7 @@
 
 extern "C" const NxModule nxmod_ipc;
 extern "C" const uint32_t nxmod_ipc_abi;
+extern "C" const uint32_t nxmod_ipc_lifecycle;
 static_assert(sizeof(void*) == 8 && std::endian::native == std::endian::little);
 namespace {
 namespace k = nxrt::kernel;
@@ -59,7 +62,7 @@ void ipc_and_wait(Ctx* c) {
 }
 }
 
-bool run_lifted_ipc(std::string& report) {
+bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
     std::lock_guard lock(g_run);
     nxrt::LogOptions logging;
     logging.path = "";
@@ -95,6 +98,8 @@ bool run_lifted_ipc(std::string& report) {
     };
     if (nxmod_ipc_abi != NXRECOMP_ABI_VERSION)
         return finish(false, "generated-code ABI mismatch");
+    if (lifecycle && nxmod_ipc_lifecycle != NXRECOMP_LIFECYCLE_VERSION)
+        return finish(false, "lifecycle requires generated module checkpoint capability");
     std::string err;
     auto* module = nxrt::module_load_nso_memory(guest_image, sizeof guest_image,
                                                {"synthetic-core", mem::kMainBase}, &err);
@@ -126,7 +131,7 @@ bool run_lifted_ipc(std::string& report) {
     nxrt::svc_init();
     nxrt::svc_reset_counters();
     if (!nxrt::module_link_all() || !module->linked() || module->tls().present() ||
-        nxrt::module_register_nxmodule(module, &nxmod_ipc) != size_t(nxmod_ipc.nfns) ||
+        !nxrt::nxmodule_register(module, &nxmod_ipc, nxmod_ipc_abi, nxmod_ipc_lifecycle).ok() ||
         nxrt::nxmodule_by_name("ipc") != &nxmod_ipc || !nxrt::fn_lookup(module->base()))
         return finish(false, "real NSO linking, lifted registration or entry-zero discovery failed");
     const uint64_t slot = module->find_symbol("bridge_slot");
@@ -145,6 +150,13 @@ bool run_lifted_ipc(std::string& report) {
     ctx->x[1] = handle;
     ctx->x[30] = 0;
     bool controller_ok = false;
+    std::atomic<bool> spin_ready{false}, boot_failed{false};
+    bool lifecycle_ok = !lifecycle;
+    uint64_t preserved_counter = 0;
+    std::string lifecycle_evidence;
+    const uint64_t counter = selected.heap_base + 128, stop = selected.heap_base + 136;
+    const uint64_t spin = module->find_symbol("lifecycle_spin");
+    if (lifecycle && !spin) nxrt::trap("generated lifecycle spin export missing", module->base());
     std::thread controller([&] {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (k::sync_wait_report().find("WaitForAddress") == std::string::npos) {
@@ -155,12 +167,49 @@ bool run_lifted_ipc(std::string& report) {
         }
         if (k::signal_to_address(gate_address(), 1, 0, 1) != k::kOk)
             nxrt::trap("runtime core address signal failed", gate_address());
+        if (lifecycle) {
+            const auto spin_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!spin_ready.load(std::memory_order_acquire) && !boot_failed.load()) {
+                if (std::chrono::steady_clock::now() >= spin_deadline)
+                    nxrt::trap("generated CPU loop setup timed out", spin);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (spin_ready.load())
+                lifecycle_ok = fixture_lifecycle_cycle(counter, stop, automated, lifecycle_evidence,
+                                                        preserved_counter);
+            if (automated && lifecycle_ok) {
+                fixture_host_state(false, false, false); // queued pause must not strand teardown
+                if (nxrt::lifecycle::snapshot().phase != nxrt::lifecycle::Phase::Running) {
+                    lifecycle_ok = false;
+                    lifecycle_evidence += "; queued pause reclosed teardown gate";
+                }
+            }
+        }
         int32_t index = -1;
         controller_ok = k::wait_synchronization(&handle, 1, 5000000000ll, &index) == k::kOk &&
                         index == 0 && k::thread_join(handle, 5000) && !k::current_ctx();
         if (!controller_ok) nxrt::trap("adopted guest did not release its waitable/context", handle);
     });
     nxrt::dispatch_call(ctx, module->base());
+    if (lifecycle && ctx->x[0] == 0x600d) {
+        *reinterpret_cast<uint64_t*>(counter) = 0;
+        __atomic_store_n(reinterpret_cast<uint32_t*>(stop), 0u, __ATOMIC_RELEASE);
+        const Ctx boot = *ctx;
+        ctx->x[0] = counter;
+        ctx->x[1] = stop;
+        ctx->x[30] = 0;
+        if (automated) fixture_host_state(true, true, true);
+        if (fixture_enable_policy()) {
+            spin_ready.store(true, std::memory_order_release);
+            nxrt::dispatch_call(ctx, spin);
+        } else {
+            lifecycle_evidence = "production AM rejected instrumented fixture policy";
+            boot_failed.store(true);
+        }
+        *ctx = boot;
+    } else {
+        boot_failed.store(true);
+    }
     k::main_thread_release();
     controller.join();   // the app owns native joins; kernel join waits only for guest release
     if (!controller_ok) {
@@ -170,6 +219,17 @@ bool run_lifted_ipc(std::string& report) {
                       static_cast<unsigned long long>(thread->ctx.x[0]));
         thread.reset();
         return finish(false, failure);
+    }
+    if (lifecycle) {
+        const uint64_t final_counter = *reinterpret_cast<const uint64_t*>(counter);
+        if (!lifecycle_ok || final_counter <= preserved_counter) {
+            thread.reset();
+            return finish(false, "lifecycle: " + lifecycle_evidence +
+                          "; stopped counter=" + std::to_string(final_counter));
+        }
+        memory_evidence += "LIFECYCLE PASS: generated no-SVC indirect CPU loop; checkpoint capability verified\n" +
+            lifecycle_evidence + "; after resume/stopped counter=" + std::to_string(final_counter) +
+            "\nreal AM policy + adopted participant; atomic LDAR/release stop; UI never waits for acknowledgement\n";
     }
     const uint64_t alias = mem::heap_alias(0, kSize);
     if (alias != selected.alias_base) {
@@ -200,5 +260,6 @@ bool run_lifted_ipc(std::string& report) {
         "real wait/signal/release + borrowed-thread completion + diagnostics + HIPC\n"
         "TIPC set:sys; bridge calls=1; guest result=0x600d"
         "\n\nSynthetic host-linked NSO only, not rtld/SDK relocation or game boot.\n"
-        "OS IPC, graphics/audio/input, other SVCs, scheduling and EH remain unsupported.");
+        "Core IPC/EH are implemented; this fixture does not establish full OS services, "
+        "graphics/audio/input or console scheduling.");
 }

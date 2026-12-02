@@ -28,14 +28,15 @@ def main():
     struct.pack_into("<4siiiiii", ro, 0, b"MOD0", 0x40, bss_start - ro_addr,
                      bss_end - ro_addr, -ro_addr, 0, 0)
     names = bytearray(b"\0")
-    for index, name in enumerate(("_start", "test_main", "bridge_slot"), 1):
+    exports = ("_start", "test_main", "bridge_slot", "lifecycle_spin")
+    for index, name in enumerate(exports, 1):
         symbol = symbols[name]
         typ = 1 if name == "bridge_slot" else 2
         struct.pack_into("<IBBHQQ", ro, 0x100 + index * 24, len(names), 0x10 | typ, 0,
                          3 if typ == 1 else 1, symbol["st_value"], symbol["st_size"])
         names.extend(name.encode("ascii") + b"\0")
     ro[0x200:0x200 + len(names)] = names
-    struct.pack_into("<7I", ro, 0x300, 1, 4, 1, 0, 2, 3, 0)
+    struct.pack_into("<8I", ro, 0x300, 1, 5, 1, 0, 2, 3, 4, 0)
     for index, (tag, value) in enumerate(((6, ro_addr + 0x100), (11, 24), (5, ro_addr + 0x200),
                                          (10, len(names)), (4, ro_addr + 0x300), (0, 0))):
         struct.pack_into("<qQ", ro, 0x40 + index * 16, tag, value)

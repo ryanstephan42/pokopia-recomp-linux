@@ -1,19 +1,12 @@
 # Native Android component experiment
 
-<<<<<<< HEAD
 This directory contains an asset-free **runtime component proof** and a
 [combined installable synthetic APK](app/README.md), not an Android game port.
 The [NDK kernel worker proof](kernel_threads/README.md) separately exercises the real thread/wait/signal/join APIs.
 The component probe compiles the existing `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
 IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
-=======
-These are asset-free **runtime component proofs**, not an Android game port or
-an APK. The HIPC target compiles `runtime/src/ipc/hipc.cpp` unchanged: the Horizon
-IPC wire encoder/decoder used by the runtime. The memory target implements the
-real `nxrt::mem` API using Android/Linux virtual memory. Neither uses Wine,
-proprietary assets, generated game code, or a substitute hello-world implementation.
->>>>>>> 8cc4985 (Implement experimental Android guest memory backend)
+The memory target implements the real `nxrt::mem` API using Android/Linux virtual memory.
 
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
@@ -159,14 +152,49 @@ back or keep resident the game's allocations. The current module loader's
 4 KiB segment changes and the Windows page write tracker cannot simply be used
 on a 16 KiB phone. These are host-memory milestones, not game compatibility.
 
+## Cooperative guest lifecycle
+
+The POSIX core tracks adopted callers and native guest workers through
+Running, SuspendRequested and Suspended generations. Suspension is acknowledged
+only after every participant has parked or entered an audited, lock-free kernel
+wait. Resumption gates a completed wait before it reacquires kernel locks or
+returns to guest code, preserving its actual result. Service events are atomic,
+and wake generations prevent a notification between unlocking and sleeping from
+being lost.
+
+Generated modules must use `GUEST_CHECKPOINTS` / `--guest-checkpoints` and register
+their linked version-one `_lifecycle` marker before AM enables suspension policy.
+Entry/resume points, branch targets and bounded instruction intervals poll without
+changing Ctx or exclusive-monitor state; a blocking poll preserves the host FP
+environment. Uninstrumented modules cannot be added once this policy is required.
+See [generator documentation](../recomp/README.md).
+
+SVC, IPC, HLE and hook boundaries defer parking while native work is protected.
+Reentrant guest polls cannot park a callback holding a host lock. Declare a
+`lifecycle::Boundary` before subsystem locals so its exit checkpoint runs only
+after their locks and replies drain. Only the audited outer SVC wait may become
+quiescent. Guest EH explicitly restores lifecycle bookkeeping and rejects an
+unwind across protected host frames rather than silently abandoning their locks.
+An undrained callback leaves suspension pending, never falsely acknowledged.
+
+AM records command 13's supported flag combinations and command 16's independent
+out-of-focus policy. Actual Activity resume, window-focus and surface state
+distinguish Home/Sleep from a transient focus loss. UI callbacks enqueue immutable
+snapshots on a dedicated control executor; neither AM locks nor suspension
+acknowledgements block the UI. The asset-free app exercises an instrumented
+no-SVC indirect loop through real Activity background/resume. This is not Android
+graphics/audio lifecycle support or evidence of gameplay.
+
 ## Remaining boundaries
 
 `core/CMakeLists.txt` now consolidates the implemented subset as `nxrt_android_core` and `nxrt_posix_memory`.
 The [existing synthetic APK](app/README.md) uses real compressed NSO/ELF loading, module/function registration, caller-thread adoption,
 diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias in an actual Android app process.
 Its guest obtains that heap through the production SetHeapSize SVC and checks GetInfo/QueryMemory
-through production dispatch. Only these three SVCs are registered on POSIX; other calls return explicit unsupported
-results. The host no longer supplies a heap pointer or directly creates the guest heap.
+through production dispatch. The POSIX subset also includes production IPC,
+thread ID/priority queries, creation/start/exit, core-mask application and synchronization waits;
+remaining calls return explicit unsupported results. Console scheduling priorities
+remain unsupported. The host no longer supplies a heap pointer or directly creates the guest heap.
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 V0.7 starts a handcrafted NSO at offset zero with x0=0/x1=the real adopted handle on a Java-owned background thread.
@@ -192,12 +220,12 @@ owned-capacity transitions, the full sparse heap's small committed footprint and
 |---|---|
 | Runtime host | `runtime/CMakeLists.txt` still rejects non-Windows builds. `android/core` is an explicit portable production subset, not the full runtime, loader/OS startup or game boot. |
 | Guest memory | Experimental `memory_posix.cpp` now implements the API with exact mappings and coherent aliases. Real Android policy/address-space compatibility and independent 4 KiB pages on 16 KiB hosts remain blockers; Windows write-watch is not ported. |
-| Threads and diagnostics | Owned pthread workers and borrowed caller adoption, kernel queues, TLS and diagnostic metadata run in the app core. Borrowed-thread join waits for logical release only. Console scheduling, crash capture/profiling and full lifecycle remain unported. |
+| Threads and diagnostics | Owned pthread workers and borrowed caller adoption, kernel queues, TLS, diagnostic metadata and the cooperative gate run in the app core. Borrowed-thread join waits for logical release only. Console scheduling and crash capture/profiling remain unported. |
 | Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |
 | Packaging | The existing Activity/JNI APK now boots the synthetic runtime core, but has no game-data import, full runtime lifecycle or game packaging. |
-| Generator | The app loads/lifts the same handcrafted LZ4 NSO/MOD0 and registers its generated module through production dispatch. Commercial NSO/SDK imports, relocations and guest EH remain unverified. |
+| Generator | The app loads/lifts a handcrafted LZ4 NSO/MOD0 and registers its instrumented module through production dispatch. Hook/EH regression paths run in the core; complete commercial import/runtime coverage and gameplay remain unverified. |
 
 Milestones remain separate: toolchain cross-build; Android app boot; graphics
 initialization; real saved-world gameplay. None follows merely from a HIPC

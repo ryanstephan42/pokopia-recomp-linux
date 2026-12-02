@@ -104,6 +104,10 @@ uint32_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint64_t& out) {
         case 14: out = mem::layout().stack_base; return kernel::kOk;        // StackRegionAddress
         case 15: out = mem::kStackSize; return kernel::kOk;                   // StackRegionSize
         case 16:                                                              // SystemResourceSizeTotal: main.npdm (title profile)
+            if (config_has("process", "system_resource_size")) {
+                out = static_cast<uint64_t>(config_get_int("process", "system_resource_size", 0));
+                return kernel::kOk;
+            }
 #ifdef _WIN32
             // nn::os enables its virtual address memory manager (VAMM, AllocateAddressRegion) when this is non-zero, and titles that
             // declare it allocate through VAMM unconditionally: report what the title's NPDM says ([process] overrides).
@@ -262,6 +266,8 @@ void get_process_id(::Ctx* c) {
     svc_ret(c, kernel::kOk);
 }
 
+#endif
+
 // GetThreadId(thread handle). The pseudo handle resolves to the calling guest thread through kernel::handle_get.
 void get_thread_id(::Ctx* c) {
     auto t = kernel::handle_as<kernel::KThread>(static_cast<uint32_t>(reg(c, 1)));
@@ -274,6 +280,7 @@ void get_thread_id(::Ctx* c) {
     svc_ret(c, kernel::kOk);
 }
 
+#ifdef _WIN32
 // GetProcessInfo(process handle, ProcessInfoType): type 0 is ProcessState. The handle is not checked (no process objects yet).
 void get_process_info(::Ctx* c) {
     if (static_cast<uint32_t>(reg(c, 2)) == 0) {
@@ -290,13 +297,13 @@ void get_process_info(::Ctx* c) {
 
 void svc_register_info_group() {
     svc_register(0x29, info_get_info);
+    svc_register(0x25, get_thread_id);
 #ifdef _WIN32
     svc_register(0x6F, system_info_get);
     svc_register(0x30, resource_limit_value);
     svc_register(0x31, resource_current_value);
     svc_register(0x37, resource_peak_value);
     svc_register(0x24, get_process_id);
-    svc_register(0x25, get_thread_id);
     svc_register(0x7C, get_process_info);
 #endif
 }

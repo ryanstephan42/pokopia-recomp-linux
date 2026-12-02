@@ -260,6 +260,22 @@ done:
     ret
 .size test_main, .-test_main
 
+// No SVC or host call: suspension must come from generated checkpoints.
+.global lifecycle_spin
+.type lifecycle_spin, %function
+lifecycle_spin:
+    adr x2, .Lspin
+.Lspin:
+    ldr x10, [x0]
+    add x10, x10, #1
+    str x10, [x0]
+    ldar w9, [x1]
+    cbnz w9, .Lspin_done
+    br x2
+.Lspin_done:
+    ret
+.size lifecycle_spin, .-lifecycle_spin
+
 .data
 .balign 8
 .global bridge_slot

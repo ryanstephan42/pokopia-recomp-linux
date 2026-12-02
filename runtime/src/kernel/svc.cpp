@@ -21,6 +21,7 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -138,12 +139,13 @@ void svc_init() {
     std::call_once(g_init_once, [] {
         svc_register_memory_group();
         svc_register_info_group();
+        svc_register_ipc_group();
 #ifdef _WIN32
         svc_register_thread_group();
-        svc_register_ipc_group();
 #else
         svc_register_thread_query_group();
-        NXLOG_W("svc", "POSIX core: memory/bootstrap and GetThreadPriority only; other thread/IPC SVCs and Windows profiler/test-tool hooks unavailable");
+        svc_register_thread_core_group();
+        NXLOG_W("svc", "POSIX core: memory/bootstrap, thread lifecycle/affinity/waits/queries and IPC transport; console priorities and remaining thread SVCs unavailable");
 #endif
         size_t n = 0;
         for (auto* h : g_handlers) n += h != nullptr;
@@ -201,6 +203,9 @@ struct GameSvcTimer {
 void svc_set_busy_hook(void (*fn)()) { g_busy_hook.store(fn, std::memory_order_release); }
 
 void svc_dispatch(::Ctx* c, uint32_t number, uint64_t pc) {
+#ifndef _WIN32
+    lifecycle::Boundary boundary(lifecycle::BoundaryKind::Svc);
+#endif
 #ifdef _WIN32
     GameSvcTimer game_timer(number);
     if (kernel::KThread* self = kernel::current_thread()) self->last_proc.store(static_cast<int>(GetCurrentProcessorNumber()), std::memory_order_relaxed);   // the starvation line

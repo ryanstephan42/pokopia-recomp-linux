@@ -15,6 +15,7 @@
 #include "nxrt/gauge.h"
 #include "nxrt/hipc.h"
 #include "nxrt/ipc.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 
@@ -44,8 +45,8 @@ enum class Wire { Cmif, Domain, Tipc };                                  // how 
 // Everything below is guarded by one recursive mutex: the registry, per-name counters, and session/domain state. It is never held
 // while a service handler runs (handlers may block).
 std::recursive_mutex& mu() {
-    static std::recursive_mutex m;
-    return m;
+    static auto* m = new std::recursive_mutex;   // Sessions in the global handle table can close during static teardown.
+    return *m;
 }
 
 struct Registry {
@@ -55,12 +56,12 @@ struct Registry {
 };
 
 Registry& reg() {
-    static Registry r = [] {
+    static auto* r = new Registry([] {
         Registry x;
         x.factories["sm:"] = [] { return make_sm(); };   // built-in
         return x;
-    }();
-    return r;
+    }());
+    return *r;
 }
 
 ServiceStats& stats_for(const std::string& name) {   // caller holds mu()
@@ -405,6 +406,9 @@ uint32_t connect_named_port(const char* name, uint32_t* out_handle) {
 }
 
 uint32_t send_sync_request(::Ctx* c, uint32_t session_handle, uint64_t msg_addr, uint64_t msg_size) {
+#ifndef _WIN32
+    lifecycle::Boundary boundary;
+#endif
     struct Pending {   // counts this request while it is in flight, whatever way it returns
         Pending() { g_requests_pending.add(1); }
         ~Pending() { g_requests_pending.sub(1); }

@@ -58,7 +58,7 @@ struct KObject {
 };
 
 struct EventState {
-    bool signaled = false;
+    std::atomic<bool> signaled{false};
 };
 struct KEvent : KObject {                                  // readable and writable handles share `state`
     std::shared_ptr<EventState> state = std::make_shared<EventState>();
@@ -100,6 +100,9 @@ struct KThread : KObject {
     int prio = 44;                      // HOS priority 0 (highest) .. 63; applications use 28..59 (nn::os 0..31 = prio - 28)
     int ideal_core = 0;                 // console core 0..2 the thread prefers (-1 none)
     uint64_t core_mask = 1;             // console cores the thread may run on (bit n = core n)
+#ifndef _WIN32
+    bool core_mask_requested = false;  // explicit affinity must be applied before entering guest code
+#endif
     void* host_handle = nullptr;        // owned Win32 handle or private POSIX owned/borrowed thread state
     uint32_t host_tid = 0;
     bool started = false, cancel_sync = false;
@@ -116,6 +119,8 @@ struct KThread : KObject {
     void* cv_storage[1] = {nullptr};    // CONDITION_VARIABLE is pointer sized: this thread's own wake-up (kernel_sync.cpp)
 #else
     std::condition_variable host_cv;
+    std::mutex host_wait_mutex;
+    std::atomic<uint64_t> host_wake_generation{0};
 #endif
     std::weak_ptr<KThread> self;
     ~KThread() override;                // releases native handle/state; never terminates a borrowed caller
@@ -152,7 +157,7 @@ void kernel_reset();                                       // tests: join/forget
 uint64_t thread_count_running();                           // started and not yet exited
 bool thread_set_priority(KThread& t, int hos_prio);       // POSIX: false (console scheduling is not implemented)
 int app_core_count();                 // application cores: 3 (Switch 1) or 6 (Switch 2)
-bool thread_set_core_mask(KThread& t, int ideal_core, uint64_t mask);   // POSIX: false; Windows: false when no usable core
+bool thread_set_core_mask(KThread& t, int ideal_core, uint64_t mask);   // false when no usable core or native affinity cannot be applied
 
 // ---- scheduling model (console cores) ----------------------------------------------------------------------------------------
 // The console runs the highest-priority ready thread on each of its three application cores. The model gives every console core one host

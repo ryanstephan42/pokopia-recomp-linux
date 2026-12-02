@@ -5,23 +5,95 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.widget.TextView;
 import android.widget.ScrollView;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.widget.LinearLayout;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements SurfaceHolder.Callback {
     static {
         System.loadLibrary("pokopia_lifted");
     }
 
     private static native String runProof();
+    private static native void submitHostState(boolean resumed, boolean focused, boolean surface);
+    private static native String pollStatus();
+    private static boolean started;
+    private static volatile String startupFailure;
+    private static final ExecutorService controls = Executors.newSingleThreadExecutor(
+        task -> new Thread(task, "PokopiaControl"));
+    private boolean resumed, focused, surfaceAvailable;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private TextView output;
+    private int ticks;
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            output.setText((startupFailure == null ? pollStatus() : startupFailure) +
+                "\n\nUI heartbeat: " + ++ticks +
+                "\nUse Home after READY; return to this Activity after PAUSED.");
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    private void submit() {
+        final boolean r = resumed, f = focused, s = surfaceAvailable;
+        controls.execute(() -> {
+            submitHostState(r, f, s);
+            Log.i("PokopiaSynthetic", "HOST_STATE resumed=" + r +
+                " focused=" + f + " surface=" + s);
+        });
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        resumed = true;
+        submit();
+    }
+    @Override public void onPause() {
+        resumed = false;
+        submit();
+        super.onPause();
+    }
+    @Override public void onStop() {
+        resumed = false;
+        submit();
+        super.onStop();
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        focused = hasFocus;
+        submit();
+    }
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        surfaceAvailable = true;
+        submit();
+    }
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        surfaceAvailable = holder.getSurface().isValid();
+        submit();
+    }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceAvailable = false;
+        submit();
+    }
+    @Override public void onDestroy() {
+        ui.removeCallbacks(refresh);
+        super.onDestroy();
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (getActionBar() != null) getActionBar().hide();
-        TextView output = new TextView(this);
+        output = new TextView(this);
         output.setTextColor(Color.BLACK);
         output.setBackgroundColor(Color.WHITE);
         output.setTextSize(18);
@@ -44,20 +116,38 @@ public final class MainActivity extends Activity {
         });
         scroll.addView(output, new ScrollView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(scroll, new ViewGroup.LayoutParams(
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        SurfaceView surface = new SurfaceView(this);
+        surface.getHolder().addCallback(this);
+        layout.addView(surface, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 32));
+        layout.addView(scroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        setContentView(layout, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         scroll.requestApplyInsets();
-        new Thread(() -> {
-            Log.i("PokopiaSynthetic", "Starting native proof off the UI thread");
-            String report = runProof();
-            if (report.startsWith("PASS:")) {
-                Log.i("PokopiaSynthetic", report);
-            } else {
-                Log.e("PokopiaSynthetic", report);
-            }
-            runOnUiThread(() -> {
-                if (!isDestroyed()) output.setText(report);
-            });
-        }, "PokopiaGuestMain").start();
+        ui.post(refresh);
+        if (!started) {
+            started = true;
+            submit();
+            new Thread(() -> {
+                try {
+                    // Await only on the bootstrap worker, never on a lifecycle callback.
+                    controls.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    startupFailure = "FAIL: initial lifecycle publication: " + failure;
+                    Log.e("PokopiaSynthetic", startupFailure);
+                    return;
+                }
+                Log.i("PokopiaSynthetic", "Starting native proof off the UI thread");
+                String report = runProof();
+                if (report.startsWith("PASS:")) {
+                    Log.i("PokopiaSynthetic", report);
+                } else {
+                    Log.e("PokopiaSynthetic", report);
+                }
+            }, "PokopiaGuestMain").start();
+        }
     }
 }

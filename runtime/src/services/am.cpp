@@ -9,6 +9,7 @@
 // layout (AppletAE/Storage/StorageHelper.cs MakeLaunchParams) and the GamePlay recording command id.
 // Adapted from SuperMarioWonderRecomp runtime/src/svc_am.cpp (MIT): the window controller's applet resource user id.
 #include <atomic>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +21,8 @@
 
 #include "nxrt/config.h"
 #include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
+#include "nxrt/nxmodule.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/services_api.h"
@@ -38,6 +41,9 @@ using ServicePtr = std::shared_ptr<Service>;
 
 // nn::am::AppletMessage values the queue carries (Ryujinx AppletAE/AllSystemAppletProxiesService/.../AppletMessage.cs).
 constexpr uint32_t kMsgFocusStateChanged = 15;
+#ifndef _WIN32
+constexpr uint32_t kMsgResume = 6;
+#endif
 constexpr uint32_t kMsgOperationModeChanged = 30;
 constexpr uint32_t kMsgPerformanceModeChanged = 31;
 constexpr uint32_t kMsgStartupLogoDisappeared = 95;
@@ -75,15 +81,29 @@ struct AmState {
     ServiceEvent msg_event{false};                     // signalled while msgs is not empty
     ServiceEvent sleep_lock_event{false};
     ServiceEvent launchable_event{true};               // a library applet can always be launched
-    ServiceEvent tick_event{true};                     // accumulated suspended tick changed
+#ifdef _WIN32
+    ServiceEvent tick_event{true};
+#else
+    ServiceEvent tick_event{false};
+#endif
     ServiceEvent never_event{false};                   // the events that never fire
     bool docked = true;
     uint8_t focus = kFocusInFocus;
+#ifndef _WIN32
+    bool host_focus_known = false;
+    bool foreground_rights = false;
+    bool host_resumed = false, surface_available = false;
+    bool focus_policy_set = false, suspend_home_sleep = true, always_suspend = false;
+    std::array<uint8_t, 3> focus_flags{0, 0, 1};
+    bool suspending = false;
+    uint64_t tick_base_ns = 0;
+#endif
     bool operation_notify = false;                     // SetOperationModeChangedNotification
     bool performance_notify = false;                   // SetPerformanceModeChangedNotification
     bool vr_mode = false;
     bool vr_mode_3d = false;
     bool auto_sleep_disabled = false;
+    bool request_library_applet_exit_at_next_program = false;
     uint32_t idle_extension = 0;
     uint64_t next_layer = 1;
     bool preselected_popped = false;
@@ -103,6 +123,10 @@ std::mutex& mu() {
 // AppletStateMgr queues exactly that; the operation and performance mode messages come only when the mode changes).
 AmState fresh_state() {
     AmState s;
+#ifndef _WIN32
+    s.focus = kFocusOutOfFocus;
+    s.tick_base_ns = lifecycle::suspended_ns();
+#endif
     s.docked = profile().docked;
     s.msgs.push_back(kMsgFocusStateChanged);
     s.msg_event.signal();
@@ -120,13 +144,41 @@ void queue_message(uint32_t msg) {
     st().msg_event.signal();
 }
 
+#ifndef _WIN32
+void update_suspend_locked() {
+    auto& s = st();
+    const bool wanted = s.host_focus_known && s.focus_policy_set &&
+        ((s.suspend_home_sleep && (!s.host_resumed || !s.surface_available)) ||
+         (s.always_suspend && s.focus != kFocusInFocus));
+    if (s.suspending && !wanted) {
+        queue_message(kMsgResume);
+        s.tick_event.signal();
+    }
+    s.suspending = wanted;
+    lifecycle::set_suspended(wanted);
+}
+
+bool policy_ready_locked() {
+    if (st().host_focus_known && nxmodules_require_lifecycle()) return true;
+    NXLOG_W("am", "guest lifecycle not implemented for an embedding without host state and fully instrumented modules");
+    return false;
+}
+#endif
+
 // A command the console answers without doing anything (am.swipc marks it @stub): logged at Debug, with `zero_bytes` of zero output
 // so the reply has the layout the SDK reads.
 Handler ignored(const char* name, size_t zero_bytes = 0) {
     return [name, zero_bytes](Request&, Response& rsp) -> uint32_t {
+#ifdef _WIN32
         NXLOG_D("am", "%s: accepted, nothing done", name);
         rsp.out.insert(rsp.out.end(), zero_bytes, uint8_t{0});
         return 0;
+#else
+        (void)zero_bytes;
+        (void)rsp;
+        NXLOG_W("am", "%s: not implemented by the POSIX applet backend", name);
+        return kernel::kNotImplemented;
+#endif
     };
 }
 
@@ -410,8 +462,11 @@ ServicePtr make_common_state_getter() {
             rsp.push<uint32_t>(1);   // Global, as ScarletNX answers
             return 0;
         });
-        s.add_cmd(900, "SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled",
-                  ignored("SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled"));
+        s.add_cmd(900, "SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled", [](Request&, Response&) -> uint32_t {
+            std::lock_guard<std::mutex> lk(mu());
+            st().request_library_applet_exit_at_next_program = true;
+            return 0;
+        });
         s.add_cmd(1000, "BeginVrMode3d", [](Request&, Response&) -> uint32_t {
             std::lock_guard<std::mutex> lk(mu());
             st().vr_mode_3d = true;
@@ -468,9 +523,23 @@ ServicePtr make_self_controller() {
             st().performance_notify = req.arg<uint8_t>(0) != 0;
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(13, "SetFocusHandlingMode", ignored("SetFocusHandlingMode"));
+#else
+        s.add_cmd(13, "SetFocusHandlingMode", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 3) return kernel::kInvalidSize;
+            return amctl::set_focus_handling_mode(req.arg<uint8_t>(0), req.arg<uint8_t>(1), req.arg<uint8_t>(2));
+        });
+#endif
         s.add_cmd(14, "SetRestartMessageEnabled", ignored("SetRestartMessageEnabled"));
+#ifdef _WIN32
         s.add_cmd(16, "SetOutOfFocusSuspendingEnabled", ignored("SetOutOfFocusSuspendingEnabled"));
+#else
+        s.add_cmd(16, "SetOutOfFocusSuspendingEnabled", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+            return amctl::set_out_of_focus_suspending(req.arg<uint8_t>(0) != 0);
+        });
+#endif
         s.add_cmd(40, "CreateManagedDisplayLayer", [](Request&, Response& rsp) -> uint32_t {
             std::lock_guard<std::mutex> lk(mu());
             rsp.push<uint64_t>(st().next_layer++);
@@ -503,7 +572,17 @@ ServicePtr make_self_controller() {
             rsp.push<uint8_t>(st().auto_sleep_disabled ? 1 : 0);
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(90, "GetAccumulatedSuspendedTickValue", ignored("GetAccumulatedSuspendedTickValue", 8));
+#else
+        s.add_cmd(90, "GetAccumulatedSuspendedTickValue", [](Request&, Response& rsp) -> uint32_t {
+            std::lock_guard<std::mutex> lk(mu());
+            const uint64_t ns = lifecycle::suspended_ns() - st().tick_base_ns, hz = kernel::tick_hz();
+            rsp.push<uint64_t>((ns / 1000000000ull) * hz + (ns % 1000000000ull) * hz / 1000000000ull);
+            st().tick_event.clear();
+            return 0;
+        });
+#endif
         s.add_cmd(91, "GetAccumulatedSuspendedTickChangedEvent", [](Request&, Response& rsp) -> uint32_t {
             rsp.out_copy.push_back(st().tick_event.new_handle());
             return 0;
@@ -521,7 +600,23 @@ ServicePtr make_window_controller() {
             rsp.push<uint64_t>(kAppletResourceUserId);
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(10, "AcquireForegroundRights", ignored("AcquireForegroundRights"));
+#else
+        s.add_cmd(10, "AcquireForegroundRights", [](Request&, Response&) -> uint32_t {
+            std::lock_guard<std::mutex> lk(mu());
+            if (!st().host_focus_known) {
+                NXLOG_W("am", "AcquireForegroundRights: host focus integration not implemented by this embedding");
+                return kernel::kNotImplemented;
+            }
+            if (st().focus != kFocusInFocus) {
+                NXLOG_W("am", "AcquireForegroundRights: rejected while the host window is unfocused");
+                return kernel::kInvalidState;
+            }
+            st().foreground_rights = true;
+            return 0;
+        });
+#endif
         s.add_cmd(11, "ReleaseForegroundRights", ignored("ReleaseForegroundRights"));
         s.add_cmd(12, "RejectToChangeIntoBackground", ignored("RejectToChangeIntoBackground"));
     });
@@ -765,6 +860,7 @@ void swkbd_answer(AppletState& a, bool ok) {
 
 // Asks the on-screen keyboard on its own thread; the answer arrives with mu() taken there.
 void swkbd_prompt_async(const std::shared_ptr<AppletState>& ap) {
+#ifdef _WIN32
     swkbdui::Request r = ap->req;
     std::thread([ap, r] {
         std::string t;
@@ -778,6 +874,10 @@ void swkbd_prompt_async(const std::shared_ptr<AppletState>& ap) {
         }
         swkbd_answer(*ap, ok);
     }).detach();
+#else
+    (void)ap;
+    NXLOG_E("am", "software keyboard prompts are not implemented by the POSIX backend");
+#endif
 }
 
 // Start of the normal keyboard: in data 0 is CommonArguments, 1 the keyboard config, 2 the work buffer (initial text, dictionary).
@@ -1061,6 +1161,12 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
 // CreateLibraryApplet(u32 applet id, u32 library applet mode) and CreateLibraryAppletEx (the same two words first). The inline
 // keyboard (a partial-foreground mode) is refused: it talks a different protocol the game would wait on forever.
 uint32_t create_library_applet(const char* cmd, Request& req, Response& rsp) {
+#ifndef _WIN32
+    (void)req;
+    (void)rsp;
+    NXLOG_W("am", "%s: library applets are not implemented by the POSIX backend", cmd);
+    return kernel::kNotImplemented;
+#endif
     const uint32_t id = req.arg<uint32_t>(0);
     const uint32_t mode = req.arg<uint32_t>(4);
     if ((id & 0xFFFF) == kAppletIdSwkbd && mode != kAppletModeAllForeground) {
@@ -1173,12 +1279,19 @@ ServicePtr make_application_functions() {
         });
         // EnsureSaveData(Uid) -> u64 required size: the account save data of the title, created when it is missing.
         s.add_cmd(20, "EnsureSaveData", [](Request& req, Response& rsp) -> uint32_t {
+#ifdef _WIN32
             const uint64_t hi = req.arg<uint64_t>(0);   // Uid in memory order: first u64 = hi
             const uint64_t lo = req.arg<uint64_t>(8);
             bool created = false;
             const uint32_t rc = fsapi::ensure_account_save(hi, lo, &created);
             rsp.push<uint64_t>(0);   // nothing is missing: the space and the save are there
             return rc;
+#else
+            (void)req;
+            (void)rsp;
+            NXLOG_W("am", "EnsureSaveData: not implemented by the POSIX backend; no save access");
+            return kernel::kNotImplemented;
+#endif
         });
         s.add_cmd(21, "GetDesiredLanguage", [](Request&, Response& rsp) -> uint32_t {
             rsp.push<uint64_t>(language_code_u64(desired_language()));
@@ -1223,7 +1336,16 @@ ServicePtr make_application_functions() {
                     normal = st().save_normal;
                     journal = st().save_journal;
                 }
-                if (!extended) rc = fsapi::account_save_size(hi, lo, &normal, &journal);
+                if (!extended) {
+#ifdef _WIN32
+                    rc = fsapi::account_save_size(hi, lo, &normal, &journal);
+#else
+                    (void)hi;
+                    (void)lo;
+                    NXLOG_W("am", "GetSaveDataSize: not implemented by the POSIX backend; no save access");
+                    return kernel::kNotImplemented;
+#endif
+                }
             }
             rsp.push<int64_t>(normal);
             rsp.push<int64_t>(journal);
@@ -1267,7 +1389,16 @@ ServicePtr make_application_functions() {
         });
         s.add_cmd(101, "SetApplicationCopyrightImage", ignored("SetApplicationCopyrightImage"));
         s.add_cmd(110, "QueryApplicationPlayStatistics", ignored("QueryApplicationPlayStatistics", 4));
+#ifdef _WIN32
         s.add_cmd(120, "ExecuteProgram", ignored("ExecuteProgram"));
+#else
+        s.add_cmd(120, "ExecuteProgram", [](Request&, Response&) -> uint32_t {
+            std::lock_guard<std::mutex> lk(mu());
+            NXLOG_W("am", "ExecuteProgram: not implemented by the POSIX backend (library-applet exit policy %d); no program launched",
+                    st().request_library_applet_exit_at_next_program ? 1 : 0);
+            return kernel::kNotImplemented;
+        });
+#endif
         s.add_cmd(121, "ClearUserChannel", [](Request&, Response&) -> uint32_t {
             std::lock_guard<std::mutex> lk(mu());
             st().user_channel.clear();
@@ -1414,6 +1545,9 @@ void register_am() {
 
 void am_reset() {
     std::lock_guard<std::mutex> lk(mu());
+#ifndef _WIN32
+    lifecycle::set_suspended(false);
+#endif
     st() = fresh_state();
 }
 
@@ -1432,9 +1566,66 @@ void set_docked(bool docked) {
 }
 
 void set_focus(bool in_focus) {
+#ifdef _WIN32
     std::lock_guard<std::mutex> lk(mu());
     st().focus = in_focus ? kFocusInFocus : kFocusOutOfFocus;
     queue_message(kMsgFocusStateChanged);
+#else
+    set_host_state(true, in_focus, true);
+#endif
+}
+
+void set_host_state(bool resumed, bool focused, bool surface_available) {
+#ifdef _WIN32
+    set_focus(resumed && focused && surface_available);
+#else
+    std::lock_guard<std::mutex> lk(mu());
+    auto& s = st();
+    const uint8_t focus = !resumed ? uint8_t{3} : (focused && surface_available ? kFocusInFocus : kFocusOutOfFocus);
+    const bool changed = !s.host_focus_known || s.focus != focus;
+    s.host_focus_known = true;
+    s.host_resumed = resumed;
+    s.surface_available = surface_available;
+    s.focus = focus;
+    if (focus != kFocusInFocus) s.foreground_rights = false;
+    if (changed) queue_message(kMsgFocusStateChanged);
+    update_suspend_locked();
+#endif
+}
+
+uint32_t set_focus_handling_mode(uint8_t first, uint8_t second, uint8_t third) {
+#ifdef _WIN32
+    (void)first; (void)second; (void)third;
+    NXLOG_W("am", "cooperative focus policy is a POSIX-only embedding API");
+    return kernel::kNotImplemented;
+#else
+    if (!((first <= 1 && second == 0 && third == 1) || (first == 1 && second == 1 && third == 0))) {
+        NXLOG_W("am", "unsupported focus policy (%u,%u,%u)", first, second, third);
+        return kernel::kInvalidCombination;
+    }
+    std::lock_guard<std::mutex> lk(mu());
+    if (!policy_ready_locked()) return kernel::kNotImplemented;
+    st().focus_policy_set = true;
+    st().focus_flags = {first, second, third};
+    st().suspend_home_sleep = third != 0;
+    update_suspend_locked();
+    return 0;
+#endif
+}
+
+uint32_t set_out_of_focus_suspending(bool enabled) {
+#ifdef _WIN32
+    (void)enabled;
+    NXLOG_W("am", "cooperative focus policy is a POSIX-only embedding API");
+    return kernel::kNotImplemented;
+#else
+    std::lock_guard<std::mutex> lk(mu());
+    if (!policy_ready_locked()) return kernel::kNotImplemented;
+    st().always_suspend = enabled;
+    st().focus_policy_set = true;
+    update_suspend_locked();
+    return 0;
+#endif
 }
 
 bool docked() {

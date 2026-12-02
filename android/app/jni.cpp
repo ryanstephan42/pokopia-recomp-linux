@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lifted_ipc.h"
+#include "lifecycle_fixture.h"
 #include "nxrt/log.h"
 #include <android/log.h>
 #include <jni.h>
@@ -15,7 +16,17 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_org_pokopia_synthetic_MainActivity_runProof(JNIEnv* env, jclass) {
     nxrt::log_set_sink(android_log, nullptr);
     std::string report;
-    run_lifted_ipc(report);
+    run_lifted_ipc(report, true);
+    fixture_publish(report);
     nxrt::log_set_sink(nullptr, nullptr);
     return env->NewStringUTF(report.c_str());
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_pokopia_synthetic_MainActivity_submitHostState(JNIEnv*, jclass, jboolean resumed,
+                                                       jboolean focused, jboolean surface) {
+    fixture_host_state(resumed, focused, surface);
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_pokopia_synthetic_MainActivity_pollStatus(JNIEnv* env, jclass) {
+    return env->NewStringUTF(fixture_status().c_str());
 }

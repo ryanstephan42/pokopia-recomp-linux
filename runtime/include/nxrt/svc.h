@@ -17,7 +17,7 @@ using SvcHandler = void (*)(::Ctx*);
 
 constexpr uint32_t kSvcCount = 0x100;
 
-void svc_init();                                           // idempotent; POSIX: SetHeapSize, QueryMemory, GetInfo, GetThreadPriority
+void svc_init();                                           // idempotent; POSIX: supported memory/bootstrap, thread and IPC subset
 void svc_register(uint32_t number, SvcHandler fn);         // add or replace a handler (game-specific SVCs, tests)
 SvcHandler svc_handler(uint32_t number);                   // nullptr when none
 const char* svc_name(uint32_t number);                     // Switchbrew name or "?" for a number nobody documents
@@ -48,6 +48,7 @@ void svc_register_memory_group();                          // svc_memory.cpp: he
 void svc_register_info_group();                            // svc_info.cpp: GetInfo, GetSystemInfo, resource limits, process/thread ids
 void svc_register_thread_group();                          // svc_thread.cpp: threads, events, sync, time, handles, break
 void svc_register_thread_query_group();                    // svc_thread_query.cpp: GetThreadPriority (no host scheduling changes)
+void svc_register_thread_core_group();                     // creation/start/exit, affinity and wait using the actual kernel backend
 void svc_register_ipc_group();                             // svc_ipc.cpp: ConnectToNamedPort, SendSyncRequest*
 
 // Current size set by svcSetHeapSize (0 before the first call); implemented by the memory group, read by the info group.

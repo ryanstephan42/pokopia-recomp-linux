@@ -28,6 +28,11 @@ int main() {
         std::fprintf(ok ? stdout : stderr, "%s\n", report.c_str());
         if (!ok) return 1;
     }
+    if (!run_lifted_ipc(report, true, true)) {
+        std::fprintf(stderr, "%s\n", report.c_str());
+        return 1;
+    }
+    std::fprintf(stdout, "%s\n", report.c_str());
     void* requested = reinterpret_cast<void*>(nxrt::mem::kHeapBase);
     void* blocker = mmap(requested, nxrt::mem::kAllocGranularity, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | 0x100000, -1, 0);

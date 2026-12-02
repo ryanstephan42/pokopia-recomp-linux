@@ -17,6 +17,7 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/core/nxmodule.cpp"
   "${runtime}/src/core/abi_glue.cpp"
   "${runtime}/src/core/hooks.cpp"
+  "${runtime}/src/core/lifecycle.cpp"
   "${runtime}/src/eh/catch_call.cpp"
   "${runtime}/src/eh/unwind.cpp"
   "${runtime}/src/eh/typeinfo.cpp"
@@ -26,13 +27,25 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/diag/registry.cpp"
   "${runtime}/src/diag/gauge_registry.cpp"
   "${runtime}/src/kernel/thread.cpp"
+  "${runtime}/src/kernel/time.cpp"
   "${runtime}/src/kernel/handles.cpp"
   "${runtime}/src/kernel/kernel_sync.cpp"
   "${runtime}/src/kernel/svc.cpp"
   "${runtime}/src/kernel/svc_memory.cpp"
   "${runtime}/src/kernel/svc_info.cpp"
   "${runtime}/src/kernel/svc_thread_query.cpp"
-  "${runtime}/src/ipc/hipc.cpp")
+  "${runtime}/src/kernel/svc_thread_core.cpp"
+  "${runtime}/src/kernel/svc_ipc.cpp"
+  "${runtime}/src/ipc/hipc.cpp"
+  "${runtime}/src/ipc/ipc.cpp"
+  "${runtime}/src/ipc/sm.cpp"
+  "${runtime}/src/ipc/stub.cpp")
+target_sources(nxrt_android_core PRIVATE
+  "${runtime}/src/services/registry.cpp"
+  "${runtime}/src/services/logfault.cpp"
+  "${runtime}/src/services/common.cpp"
+  "${runtime}/src/services/acc.cpp"
+  "${runtime}/src/services/am.cpp")
 target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)
 target_include_directories(nxrt_android_core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../recomp/include")
 target_compile_features(nxrt_android_core PUBLIC cxx_std_20)

@@ -12,7 +12,7 @@ existing independent `tipc_request` fixture in guest-visible memory:
 type 17, two raw words, service name `set:sys`. The **production NSO decoder** decompresses the built-in handwritten
 fixture's three LZ4 segments, reads MOD0/dynamic metadata and feeds the actual ELF loader at `0x7100000000`.
 The same generated NSO is lifted, embedded and loaded; no external image is a build input. The real NxModule registry
-registers its two lifted functions. `main_thread_adopt` borrows the calling app-owned Java background thread;
+registers its three lifted functions. `main_thread_adopt` borrows the calling app-owned Java background thread;
 it does not create a replacement pthread. The original caller enters the dispatcher with its actual context/handle.
 The guest saves its frame on the main stack allocated from the selected kernel region (the existing Windows contract)
 and calls a named synthetic HLE callback through production
@@ -20,7 +20,8 @@ and calls a named synthetic HLE callback through production
 via `signal_to_address`, and calls unchanged `nxrt::hipc::parse`. It is not an OS service implementation.
 
 The resumed **guest code** checks type/name, verifies zeroed TLS, initializes its own test field and computes 42 before
-returning `0x600d`. NSO does not supply an ELF PT_TLS template; SDK-owned TLS initialization is not implemented here.
+returning `0x600d`. The same adopted caller then runs the generated lifecycle loop described below.
+NSO does not supply an ELF PT_TLS template; SDK-owned TLS initialization is not implemented here.
 The separate kernel regression still covers real ELF PT_TLS initialization for owned workers.
 A host controller signals the actual address wait and observes `wait_synchronization` and borrowed-thread completion.
 The adopting caller releases its own context/diagnostics before joining that controller, then continues alive.
@@ -57,6 +58,84 @@ cmake --build android/build/lifted-host -j 2
 ctest --test-dir android/build/lifted-host --output-on-failure
 ```
 
+## Generated CPU-only lifecycle fixture (v0.8)
+
+The existing module now additionally exports `lifecycle_spin`: an AArch64 counter loop with an internal
+`BR x2`, an `LDAR` of a stop word and **no SVC, HLE or other host callback**. The app alone opts into the
+generator's `GUEST_CHECKPOINTS` build option. Generated `nxmod_ipc_lifecycle` must equal
+`NXRECOMP_LIFECYCLE_VERSION` (1); its actual exported value is passed as the fourth argument of
+`nxmodule_register`. Neither a build define nor an uninstrumented archive can silently enable this proof.
+The original NSO decoder, selected memory layout, loader, real adopted main thread, heap/SVC/TLS/IPC,
+foreign-mapping preservation and cleanup checks remain in the same fixture.
+
+Java enqueues immutable snapshots of real `onResume`, `onPause`, `onStop`, window-focus and
+`SurfaceHolder` creation/destruction state to a dedicated single-thread `PokopiaControl` executor,
+which calls production `amctl::set_host_state`. UI callbacks never enter the AM mutex or wait for
+executor work. Only the bootstrap background thread awaits initial queued publication (bounded to
+5 seconds), before guest setup; it holds no Java lifecycle monitor. The small visible `SurfaceView` exists to exercise
+real surface availability, not to claim rendering. Java never waits for guest acknowledgement; a UI
+heartbeat updates every 250 ms. Activity recreation reconnects to the one process-owned proof rather
+than starting another runtime. The fixture explicitly requests supported production AM policy `(0,0,1)`
+and cmd16-equivalent `true`, **after** module registration and initial host-state submission, checking
+both result codes. Real game policy must instead arrive through genuine guest IPC.
+
+An independent native controller requires a matching-generation `wait_suspended` acknowledgement,
+exactly one participant actually parked (not merely waiting in a host callback), and no critical host
+frame. Only then does it read the non-atomic guest counter twice, 250 ms apart. Each short read is
+serialized with host-state submissions and rechecks the acknowledged generation; it never reads the
+counter while Running. After genuine resume, it waits 250 ms and release-stores the stop word using
+`__atomic_store_n` (matching the generated acquire load; NDK r28 libc++ lacks `std::atomic_ref`).
+After guest return/release/join, a final safe read must exceed the preserved pause counter.
+
+Status/log sequence: `READY:` -> `PAUSED:` (generation and preserved count) -> final `PASS:` containing
+`LIFECYCLE PASS:` and the larger resumed/stopped count. Anything else, including stale acknowledgement,
+missing capability, rejected policy, insufficient pause, no advancement or timeout, is not a pass.
+Foreground/acknowledgement deadlines are 5 seconds; pause and resume each allow 60 seconds. Both success
+and failure cleanup atomically stop the guest and disable both AM suspension policies (`(1,1,0)` and
+cmd16-equivalent `false`), checking their results before waiting for completion. This opens the gate
+and prevents queued Activity pause snapshots from re-closing it during teardown.
+The host test drives the **same production AM callbacks** automatically for one lifecycle cycle in
+addition to the existing loader/repeated-boot checks; it is not an Android Activity lifecycle test.
+
+### Scoped existing-emulator check (coordinator only)
+
+Build without device access, preserving an existing installation's debug signing identity:
+
+```sh
+recomp/build/portable-venv/bin/python android/app/build_apk.py \
+  --sdk /home/r/Android/Sdk --ndk /home/r/Android/Sdk/ndk/28.1.13356709 \
+  --lifter-python "$PWD/recomp/build/portable-venv/bin/python" \
+  --build-dir android/build/lifecycle-apk \
+  --keystore android/build/apk/debug.keystore
+```
+
+Output: `android/build/lifecycle-apk/pokopia-synthetic-arm64-debug.apk`.
+Omit `--keystore` only for a new build/installation; an explicitly supplied key must already exist.
+On the coordinator's already-isolated emulator/server, use its known `PORT` and `SERIAL` (do not
+enumerate devices or create another emulator):
+
+```sh
+adb -P "$PORT" -s "$SERIAL" install -r android/build/lifecycle-apk/pokopia-synthetic-arm64-debug.apk
+adb -P "$PORT" -s "$SERIAL" shell am start -n org.pokopia.synthetic/.MainActivity
+# Wait for this app process's READY log/status, then:
+adb -P "$PORT" -s "$SERIAL" shell input keyevent KEYCODE_HOME
+# Wait for PAUSED; hold background >=1 second, then resume within 60 seconds:
+adb -P "$PORT" -s "$SERIAL" shell am start -n org.pokopia.synthetic/.MainActivity
+# Inspect this app process's PokopiaSynthetic logs and final visible PASS/FAIL.
+```
+
+No uninstall, data clear, log clear, global force-stop or device discovery is needed. A signature
+mismatch is a stop condition: supply the existing signing key, never uninstall to work around it.
+This fixture is one-shot per process; an explicit package-scoped force-stop/relaunch may be used for
+a coordinator-approved repeat, not as the pause/resume test.
+
+Current validation: Linux host integration passes; ARM64 NDK APK builds and passes APK signature and
+16 KiB alignment verification. No emulator/device commands were executed for this implementation.
+An x86-64 emulator with ARM64 native bridge validates Android callbacks plus translated native code,
+**not native ARM64 phone execution**, real graphics, power management, game pause semantics or
+console scheduling. No new native-phone validation is claimed; all historical phone reports below
+remain unchanged.
+
 ## Historical initial runtime-core verification
 
 On 2026-12-01, the integrated host check and migrated kernel regression cases passed. The signed **ARM64-only APK**
@@ -86,7 +165,7 @@ scheduling or priority changes. Other SVCs log/count an unknown call and return
 `kNotImplemented`; Windows profiling/test-tool hooks are not ported. Unmodeled system-register accesses,
 unresolved HLE imports and guest traps still fail explicitly.
 No Windows SEH/APCs, guest EH/catch resume, console scheduling, native stack capture, frame/stall
-profiler, service routing or full lifecycle are claimed. The fixture has no dynamic imports/relocations, constructors
+profiler or full production lifecycle are claimed by this synthetic fixture. The fixture has no dynamic imports/relocations, constructors
 or unwind tables, so a commercial rtld's relocations, SDK imports and startup behavior are not established by this NSO.
 Adoption preserves the caller's native stack and scheduling; it does not enlarge a Java thread's stack. Guest release
 must occur on that same caller. Kernel join observes logical release only and never joins/detaches the borrowed host.

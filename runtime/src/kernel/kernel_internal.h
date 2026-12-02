@@ -14,6 +14,10 @@ inline void wake_cv(KThread& t) {
 #ifdef _WIN32
     WakeConditionVariable(thread_cv(t));
 #else
+    {
+        std::lock_guard lock(t.host_wait_mutex);
+        t.host_wake_generation.fetch_add(1, std::memory_order_release);
+    }
     t.host_cv.notify_one();
 #endif
 }

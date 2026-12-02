@@ -2,4 +2,4 @@
 #pragma once
 #include <string>
 
-bool run_lifted_ipc(std::string& report);
+bool run_lifted_ipc(std::string& report, bool lifecycle = false, bool automated = false);

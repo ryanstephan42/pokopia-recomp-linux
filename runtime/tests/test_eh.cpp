@@ -19,6 +19,8 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/eh.h"
 #include "nxrt/hooks.h"
+#include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -221,13 +223,22 @@ NXTEST(catch_all_takes_other_types_with_selector_2) {
 NXTEST(catch_landing_restores_host_dispatch_bookkeeping) {
     reset_world();
     REQUIRE(register_module());
+#ifndef _WIN32
+    const uint32_t adopted = kernel::main_thread_adopt(0x100000, "eh-lifecycle");
+    REQUIRE(adopted != 0);
+#endif
     struct Body {
         static void run(::Ctx* c, uint64_t pad) {
             if (!pad) {
+#ifndef _WIN32
+                lifecycle::Boundary boundary(lifecycle::BoundaryKind::GuestUnwind);
+#endif
                 c->in_import = "inner-import";
                 c->import_from = 0x1234;
                 nxrt::hle_restore_current("inner-hle");
                 nxrt::host_callback_restore(0x40);
+                fmain_body(c, pad);
+                return;
             }
             fmain_body(c, pad);
         }
@@ -241,6 +252,14 @@ NXTEST(catch_landing_restores_host_dispatch_bookkeeping) {
     nxrt::hle_restore_current("outer-hle");
     nxrt::host_callback_restore(0x20);
     nx_catch_call(&c, Body::run);
+#ifndef _WIN32
+    const auto boundary = lifecycle::boundary_state();
+    kernel::main_thread_release();
+    kernel::handle_close(adopted);
+    kernel::kernel_reset();
+    CHECK_EQ(boundary.depth, size_t{0});
+    CHECK_EQ(boundary.barriers, size_t{0});
+#endif
     CHECK_EQ(g_seen.handler_runs, 1);
     CHECK(std::strcmp(c.in_import, "outer-import") == 0);
     CHECK_EQ(c.import_from, 0x5678u);

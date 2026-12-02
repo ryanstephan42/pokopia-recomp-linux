@@ -22,7 +22,10 @@ uint32_t account_save_size(uint64_t uid_hi, uint64_t uid_lo, int64_t* size, int6
 // event signalled) and updates the state the getters report.
 namespace amctl {
 void set_docked(bool docked);          // OperationModeChanged (30) + PerformanceModeChanged (31); GetOperationMode/GetPerformanceMode follow
-void set_focus(bool in_focus);         // FocusStateChanged (15); GetCurrentFocusState: 1 = InFocus, 2 = OutOfFocus
+void set_focus(bool in_focus);         // actual host focus; queues message 15. POSIX requires this before granting foreground rights.
+void set_host_state(bool resumed, bool focused, bool surface_available); // Android lifecycle; drives cooperative POSIX suspension
+uint32_t set_focus_handling_mode(uint8_t first, uint8_t second, uint8_t third);
+uint32_t set_out_of_focus_suspending(bool enabled);
 bool docked();
 bool in_focus();
 }  // namespace amctl

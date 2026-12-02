@@ -69,15 +69,15 @@ void guest_svc(Ctx* c, uint32_t number) {
     nxrt::svc_dispatch(c, number, 0);
 }
 
-// System registers the lifter does not model inline: the generic timer counters are real (19.2 MHz system tick), other reads give 0, writes are ignored; each register is reported once.
+// Console-scaled generic timers are shared. Unknown registers retain Windows diagnostics and fail explicitly on POSIX.
 uint64_t guest_mrs(Ctx* c, uint32_t sysreg) {
-#ifdef _WIN32
     switch (sysreg) {                       // the generic timer: the SDK reads CNTPCT_EL0 33 times (nn::os::GetSystemTick and friends)
         case 0xdf00: return nxrt::kernel::tick_hz();                 // CNTFRQ_EL0: 19.2 MHz (Switch 1) or 31.25 MHz (Switch 2)
         case 0xdf01:                                                // CNTPCT_EL0
         case 0xdf02: return nxrt::kernel::system_tick();            // CNTVCT_EL0
         default: break;
     }
+#ifdef _WIN32
     std::lock_guard<std::mutex> lk(nxrt::g_sysreg_lock);
     if (nxrt::g_sysregs_seen.insert(sysreg).second) NXLOG_W("guest", "MRS of system register 0x%04x (not modelled): returns 0 (in f_%llx)", sysreg, static_cast<unsigned long long>(c->fn));
     return 0;

@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--lifter-python", type=Path, default=Path(sys.executable),
                         help="Python environment containing the nxrecomp requirements")
     parser.add_argument("--build-dir", type=Path, default=Path(__file__).resolve().parent.parent / "build" / "apk")
+    parser.add_argument("--keystore", type=Path,
+                        help="Existing Android debug key to preserve scoped install -r identity")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
     build = args.build_dir.resolve()
@@ -46,7 +48,9 @@ def main():
         apk.write(native / "libpokopia_lifted.so", "lib/arm64-v8a/libpokopia_lifted.so")
     aligned = build / "aligned.apk"
     run(tools / "zipalign", "-f", "-P", "16", "4", unsigned, aligned)
-    keystore = build / "debug.keystore"
+    keystore = args.keystore.resolve() if args.keystore else build / "debug.keystore"
+    if args.keystore and not keystore.is_file():
+        parser.error("--keystore must name an existing debug keystore")
     if not keystore.exists():
         run("keytool", "-genkeypair", "-keystore", keystore, "-storepass", "android", "-keypass", "android",
             "-alias", "androiddebugkey", "-dname", "CN=Android Debug", "-keyalg", "RSA", "-keysize", "2048",

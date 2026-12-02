@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // System tick and high-resolution sleep. Pattern from smo-recomp runtime/os/os_threads.c sleep_ns and SuperMarioWonderRecomp kernel.cpp system_tick.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <chrono>
+#endif
 
 #include <string>
 
@@ -20,6 +24,7 @@ uint64_t tick_hz() {
 }
 
 uint64_t system_tick() {
+#ifdef _WIN32
     if (uint64_t vt; tt::virtual_tick(&vt)) return vt;      // deterministic mode: the virtual clock (test tooling)
     static const uint64_t freq = [] {
         LARGE_INTEGER f;
@@ -31,8 +36,15 @@ uint64_t system_tick() {
     const uint64_t v = static_cast<uint64_t>(c.QuadPart);
     const uint64_t hz = tick_hz();
     return (v / freq) * hz + (v % freq) * hz / freq;     // split so the multiplication cannot overflow
+#else
+    const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const uint64_t hz = tick_hz();
+    return (ns / 1000000000ull) * hz + (ns % 1000000000ull) * hz / 1000000000ull;
+#endif
 }
 
+#ifdef _WIN32
 // SleepThread takes nanoseconds and the console timer is good to a few microseconds. Sleep() counts whole milliseconds on a
 // 1 ms or 15.6 ms grid, so the wait runs on a high-resolution waitable timer (100 ns units); Sleep() is only the fallback.
 // A zero or negative span yields, as on the console.
@@ -119,5 +131,6 @@ void sleep_ns(int64_t ns) {
         fn();
     }
 }
+#endif
 
 }  // namespace nxrt::kernel

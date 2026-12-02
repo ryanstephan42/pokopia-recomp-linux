@@ -6,6 +6,8 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sched.h>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <limits>
@@ -24,6 +26,7 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
@@ -43,6 +46,9 @@ struct PosixThread {
     std::mutex mutex;
     std::condition_variable completed;
     bool created = false, adopted = false, done = false, joined = false;
+    bool start_ready = false, restore_affinity = false;
+    uint32_t start_result = kOk;
+    cpu_set_t original_affinity{};
     ~PosixThread() {
         if (!created || joined) return;
         const int rc = pthread_equal(thread, pthread_self()) ? pthread_detach(thread) : pthread_join(thread, nullptr);
@@ -51,6 +57,50 @@ struct PosixThread {
 };
 // Guest release precedes native TLS destructors, which must still reject joining their own worker.
 thread_local PosixThread* t_native_worker = nullptr;
+
+bool affinity_cpus(std::vector<int>& cpus) {
+    static std::mutex mutex;
+    static std::vector<int> available;
+    std::lock_guard lock(mutex);
+    if (available.empty()) {
+        cpu_set_t allowed;
+        if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) {
+            NXLOG_E("thread", "sched_getaffinity failed: %s", std::strerror(errno));
+            return false;
+        }
+        for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+            if (CPU_ISSET(cpu, &allowed)) available.push_back(cpu);
+    }
+    if (available.size() < static_cast<size_t>(app_core_count())) {
+        NXLOG_E("thread", "console affinity requires %d distinct allowed host CPUs; only %zu available",
+                app_core_count(), available.size());
+        return false;
+    }
+    cpus = available;
+    return true;
+}
+
+bool apply_affinity(KThread& t, uint64_t mask) {
+    std::vector<int> cpus;
+    if (!affinity_cpus(cpus)) return false;
+    cpu_set_t target;
+    CPU_ZERO(&target);
+    for (int i = 0; i < app_core_count(); ++i)
+        if (mask & (1ull << i)) CPU_SET(cpus[i], &target);
+    auto* host = static_cast<PosixThread*>(t.host_handle);
+    if (host->adopted && !host->restore_affinity) {
+        if (sched_getaffinity(static_cast<pid_t>(t.host_tid), sizeof target, &host->original_affinity) != 0) {
+            NXLOG_E("thread", "cannot preserve adopted caller affinity: %s", std::strerror(errno));
+            return false;
+        }
+        host->restore_affinity = true;
+    }
+    if (sched_setaffinity(static_cast<pid_t>(t.host_tid), sizeof target, &target) != 0) {
+        NXLOG_E("thread", "sched_setaffinity failed for %s: %s", t.name.c_str(), std::strerror(errno));
+        return false;
+    }
+    return true;
+}
 
 struct AdoptedCleanup {
     bool active = false;
@@ -112,11 +162,18 @@ GaugeHook gauge_threads("kernel.threads", [] {
 uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 
 void finish_current(KThread& t) {
+#ifndef _WIN32
+    const auto boundary = lifecycle::boundary_state();
+    if (boundary.depth && !(boundary.depth == 1 && boundary.outer == lifecycle::BoundaryKind::Svc))
+        trap("guest thread exit would abandon protected native frames", 0);
+#endif
     diag_unregister_thread();
     detail::thread_mark_exited(t);
 #ifndef _WIN32
     auto& host = *static_cast<PosixThread*>(t.host_handle);
-    t_self = nullptr;
+    if (host.adopted && host.restore_affinity &&
+        sched_setaffinity(0, sizeof host.original_affinity, &host.original_affinity) != 0)
+        NXLOG_E("thread", "cannot restore adopted caller affinity: %s", std::strerror(errno));
     if (host.adopted) t_adopted_cleanup.active = false;
     log_set_thread_name(nullptr);
     {
@@ -124,6 +181,7 @@ void finish_current(KThread& t) {
         host.done = true;
     }
     host.completed.notify_all();
+    lifecycle::unregister_guest_thread();
 #endif
     t_self = nullptr;
 }
@@ -140,13 +198,30 @@ void* host_thread_main(void* param) {
 #ifndef _WIN32
     // pthread_create may run us before it returns. Wait for the creator to publish
     // the native handle before any guest work or cleanup can observe it.
-    { std::lock_guard<std::mutex> ready(static_cast<PosixThread*>(t->host_handle)->mutex); }
+    {
+        auto& host = *static_cast<PosixThread*>(t->host_handle);
+        std::lock_guard<std::mutex> ready(host.mutex);
+        t->host_tid = detail::host_thread_id();
+        if (t->core_mask_requested && !apply_affinity(*t, t->core_mask)) host.start_result = kOutOfResource;
+        host.start_ready = true;
+        host.completed.notify_all();
+    }
     t_native_worker = static_cast<PosixThread*>(t->host_handle);
 #endif
     t_self = t;
+ #ifndef _WIN32
+    if (t_native_worker->start_result != kOk) {
+        finish_current(*t);
+        t_keepalive.reset();
+        return nullptr;
+    }
+ #endif
     t->host_tid = detail::host_thread_id();
     log_set_thread_name(t->name.c_str());
     diag_register_thread(t->name.c_str(), &t->ctx, t->id);
+#ifndef _WIN32
+    lifecycle::register_guest_thread();
+#endif
     NXLOG_D("thread", "%s (id 0x%llx) starts at 0x%llx, core mask %llx prio %d", t->name.c_str(), (unsigned long long)t->id,
             (unsigned long long)t->entry, (unsigned long long)t->core_mask, t->prio);
     dispatch_call(&t->ctx, t->entry);
@@ -283,8 +358,11 @@ uint32_t thread_start(uint32_t handle) {
     t->started = true;
     box.release();   // the worker owns the keepalive box from here
     host.release();  // KThread owns the native state
-    NXLOG_W("thread", "POSIX worker %s uses default host scheduling; console priority/affinity are unsupported", t->name.c_str());
-    return kOk;
+    auto* native = static_cast<PosixThread*>(t->host_handle);
+    native->completed.wait(ready, [&] { return native->start_ready; });
+    NXLOG_W("thread", "POSIX worker %s: explicit affinity %s; console priority remains unsupported",
+            t->name.c_str(), t->core_mask_requested ? (native->start_result == kOk ? "applied" : "failed") : "not requested");
+    return native->start_result;
 #endif
 }
 
@@ -357,6 +435,7 @@ uint32_t main_thread_adopt(uint64_t stack_size, const char* name) {
     log_set_thread_name(t->name.c_str());
     diag_register_thread(t->name.c_str(), &t->ctx, t->id);
     NXLOG_W("thread", "adopted caller %u as guest main; host scheduling/affinity unchanged", t->host_tid);
+    lifecycle::register_guest_thread();
     return h;
 #endif
 }
@@ -416,7 +495,6 @@ bool thread_set_priority(KThread& t, int hos_prio) {
 int app_core_count() { return game::info().platform == game::Platform::Switch2 ? 6 : 3; }
 
 bool thread_set_core_mask(KThread& t, int ideal, uint64_t mask) {
-#ifdef _WIN32
     const int n = app_core_count();
     uint64_t usable = mask & ((1ull << n) - 1);
     if (n == 3 && (mask & 8)) usable |= 4;   // Switch 1: the system core maps onto core 2
@@ -433,17 +511,21 @@ bool thread_set_core_mask(KThread& t, int ideal, uint64_t mask) {
             for (int k = 0; k < n; k++)
                 if (usable >> k & 1) { ideal = k; break; }
         }
-        t.ideal_core = ideal;
     }
+#ifdef _WIN32
+    if (ideal >= 0) t.ideal_core = ideal;
     t.core_mask = usable;
     sched_apply(t);
     return true;
 #else
-    (void)t;
-    (void)ideal;
-    (void)mask;
-    NXLOG_E("thread", "console core affinity is not implemented by the POSIX backend");
-    return false;
+    std::lock_guard<detail::HostLock> lock(detail::g_k);
+    std::vector<int> cpus;
+    if (!affinity_cpus(cpus)) return false;
+    if (t.started && (t.exited || !apply_affinity(t, usable))) return false;
+    if (ideal >= 0) t.ideal_core = ideal;
+    t.core_mask = usable;
+    t.core_mask_requested = true;
+    return true;
 #endif
 }
 

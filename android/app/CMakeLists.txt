@@ -23,14 +23,14 @@ set(nso "${CMAKE_CURRENT_BINARY_DIR}/ipc_guest.nso")
 add_custom_command(OUTPUT "${nso}"
   COMMAND "${NX_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/make_nso.py" "${guest}" "${nso}"
   DEPENDS "${guest}" make_nso.py VERBATIM)
-nxrecomp_add_module(ipc_guest INPUT "${nso}" KIND nso NAME ipc INDEX 0 BASE 0x7100000000 SHARDS 1 JOBS 1)
+nxrecomp_add_module(ipc_guest INPUT "${nso}" KIND nso NAME ipc INDEX 0 BASE 0x7100000000 SHARDS 1 JOBS 1 GUEST_CHECKPOINTS)
 set_target_properties(ipc_guest PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(image "${CMAKE_CURRENT_BINARY_DIR}/guest_image.h")
 add_custom_command(OUTPUT "${image}"
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../core/embed_file.py" "${nso}" "${image}"
   DEPENDS "${nso}" ../core/embed_file.py VERBATIM)
-add_library(pokopia_lifted_core STATIC lifted_ipc.cpp "${image}")
+add_library(pokopia_lifted_core STATIC lifted_ipc.cpp lifecycle_fixture.cpp "${image}")
 target_include_directories(pokopia_lifted_core PRIVATE ../../runtime/tests "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(pokopia_lifted_core PUBLIC ipc_guest nxrt_android_core)
 target_compile_features(pokopia_lifted_core PUBLIC cxx_std_20)
@@ -47,5 +47,5 @@ endif()
 enable_testing()
 if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME android_runtime_core COMMAND pokopia_lifted_probe)
-  set_tests_properties(android_runtime_core PROPERTIES TIMEOUT 30)
+  set_tests_properties(android_runtime_core PROPERTIES TIMEOUT 45)
 endif()

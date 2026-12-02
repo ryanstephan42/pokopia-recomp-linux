@@ -11,6 +11,7 @@
 #     [JOBS <n>]                   lifter processes (default: all cores)
 #     [PATCHES <file>]             instruction patch list
 #     [SITES <file>]               site list: patches, inline callouts, function hooks (nxrecomp/program.py load_sites)
+#     [GUEST_CHECKPOINTS]          experimental lifecycle instrumentation (requires nx_guest_checkpoint)
 #     [OUTDIR <dir>])              where the generated sources go (default: <build>/gen/<target>)
 #
 # Lifts the module with `python -m nxrecomp lift` (a build step, re-run when the input or the lifter changes) and builds
@@ -32,7 +33,7 @@ file(GLOB NX_LIFTER_SOURCES CONFIGURE_DEPENDS
      "${NXRECOMP_ROOT}/include/nxrecomp/*.h")
 
 function(nxrecomp_add_module target)
-  cmake_parse_arguments(A "" "INPUT;NAME;BASE;INDEX;GAME;KIND;SHARDS;JOBS;OUTDIR;PATCHES;SITES" "" ${ARGN})
+  cmake_parse_arguments(A "GUEST_CHECKPOINTS" "INPUT;NAME;BASE;INDEX;GAME;KIND;SHARDS;JOBS;OUTDIR;PATCHES;SITES" "" ${ARGN})
   if(NOT A_NAME)
     set(A_NAME main)
   endif()
@@ -50,6 +51,9 @@ function(nxrecomp_add_module target)
   endif()
   set(extra "")
   set(game_deps "")
+  if(A_GUEST_CHECKPOINTS)
+    list(APPEND extra --guest-checkpoints)
+  endif()
   if(A_GAME)
     list(APPEND extra --game ${A_GAME})
     file(GLOB game_deps CONFIGURE_DEPENDS "${NXRECOMP_ROOT}/games/${A_GAME}/*.py")

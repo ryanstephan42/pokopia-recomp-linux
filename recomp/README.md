@@ -26,7 +26,7 @@ Python is `tools\.venv\Scripts\python.exe` at the repository root (3.13; package
 23 clang-cl, CMake, Ninja, sccache; `scripts\nx_env.cmd <command>` runs a command with the MSVC environment set up.
 
     python -m nxrecomp lift  <module.nso|prog.elf> <outdir> [--game mpr] [--base 0x7100000000] [--name main] [--index N]
-                             [--shards 16] [--jobs 8] [--patches FILE] [--sites FILE]
+                             [--shards 16] [--jobs 8] [--patches FILE] [--sites FILE] [--guest-checkpoints]
     python -m nxrecomp cover <module.nso|prog.elf> [--game mpr]      per-instruction-word translation coverage of .text
     python -m nxrecomp.funcs <module> --out functions.tsv             function boundaries and the evidence for each
 
@@ -34,6 +34,44 @@ In a CMake build (the game, or an oracle), `cmake/NxRecomp.cmake` gives `nxrecom
 lifts as a build step and builds the result as a static library (flags: C++20, `-fno-strict-aliasing`, `-ffp-contract=off`,
 `-mcx16` on x86-64 only, optnone for functions over `optnone_insns` instructions; `NX_USE_LAUNCHER` adds a time-limit fallback). Presets:
 `cmake --preset default`.
+
+### Experimental lifecycle checkpoints
+
+Opt in per module with `nxrecomp lift ... --guest-checkpoints`, Python `lift_module` spec
+`guest_checkpoints=True`, or `nxrecomp_add_module(... GUEST_CHECKPOINTS)`. Default output has no lifecycle calls
+and does not require the provider. No Android define or runtime setting retrofits instrumentation into an old archive.
+There is deliberately no compile-time macro that can remove the calls from instrumented output.
+
+Instrumented output directly calls the runtime's `extern "C" void nx_guest_checkpoint(Ctx *)` at each generated
+function/wrapper/resume entry, each intra-function branch target and control-flow continuation, and at most every
+64 straight-line guest instructions. Labels precede their polls, so branch-only self-loops, resolved jump tables,
+unresolved indirect dispatch targets, cross-function/tail-call cycles and landing-pad gotos cannot bypass them.
+Unresolved intra-function dispatch makes every instruction a possible entry and therefore polls each target.
+Calls occur only between complete guest instructions, never within an instruction's emitted statement.
+The provider must preserve **all** Ctx state and the host FP environment, and return to the same instruction boundary.
+Generated instrumentation alone does not implement pause acknowledgement, host-critical regions or interruptible waits.
+
+Every newly generated descriptor source exports an additional C-linkage companion symbol,
+`const uint32_t nxmod_<name>_lifecycle`. Its value is `NXRECOMP_LIFECYCLE_VERSION` (1, declared in `ctx.h`)
+only when that module was generated with instrumentation; default generation exports zero. Older archives lack the
+symbol and must be treated as uninstrumented. Before enabling lifecycle support, consumers must check **every**
+participating module's marker as well as its normal ABI marker. A strong reference rejects older archives at link time;
+optional legacy loading must explicitly handle a missing symbol as zero. Neither Ctx nor NxModule layout nor ABI
+version changes. Pass the exported value itself to runtime registration's `lifecycle_version` argument; do not substitute
+a build setting. Host overrides/import providers are outside generated guest code and remain the runtime's responsibility.
+
+Asset-free executable checks (no runtime, game assets or device):
+
+```sh
+cmake -S recomp/tests/checkpoints -B recomp/build/checkpoints -G Ninja \
+  -DCMAKE_CXX_COMPILER=clang++ -DNX_PYTHON="$PWD/recomp/build/portable-venv/bin/python"
+cmake --build recomp/build/checkpoints
+ctest --test-dir recomp/build/checkpoints --output-on-failure
+```
+
+The fixture runs the real CLI with worker/shard generation, checks default opt-out and lifecycle markers, and uses a
+test-only blocking provider to pause/freeze/resume no-SVC loops. Controlled asset-free emission supplies resolved/
+unresolved indirect targets and synthetic landing pads without depending on a compiler's EH table shape.
 
 ### Synthetic host-portability check
 

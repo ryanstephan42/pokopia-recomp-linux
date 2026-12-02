@@ -17,6 +17,7 @@
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
 
 namespace nxrt::kernel {
@@ -93,13 +94,18 @@ bool wait_cv(KThread& t, uint32_t ms) {
 #ifdef _WIN32
     return SleepConditionVariableSRW(thread_cv(t), &g_k.native, ms, 0) != 0;
 #else
-    std::unique_lock<std::mutex> lock(g_k.native, std::adopt_lock);
-    bool woke = true;
-    if (ms == UINT32_MAX)
-        t.host_cv.wait(lock);
-    else
-        woke = t.host_cv.wait_for(lock, std::chrono::milliseconds(ms)) != std::cv_status::timeout;
-    lock.release();   // the caller continues owning the kernel lock
+    const uint64_t generation = t.host_wake_generation.load(std::memory_order_acquire);
+    g_k.unlock();
+    const bool quiescent = lifecycle::begin_quiescent_wait();
+    bool woke;
+    {
+        std::unique_lock lock(t.host_wait_mutex);
+        const auto notified = [&] { return t.host_wake_generation.load(std::memory_order_acquire) != generation; };
+        if (ms == UINT32_MAX) { t.host_cv.wait(lock, notified); woke = true; }
+        else woke = t.host_cv.wait_for(lock, std::chrono::milliseconds(ms), notified);
+    }
+    if (quiescent) lifecycle::end_quiescent_wait();
+    g_k.lock();
     return woke;
 #endif
 }
