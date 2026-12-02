@@ -615,6 +615,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.dynamic_rendering = true;
     features_.synchronization2 = true;
     features_.geometry_shader = af.geometryShader;
+    features_.tessellation_shader = af.tessellationShader;
     features_.shader_float64 = af.shaderFloat64;
     features_.shader_int64 = af.shaderInt64;
     features_.dual_src_blend = af.dualSrcBlend;
@@ -650,6 +651,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         VkPhysicalDeviceProperties2 tfpp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &tfp};
         vkGetPhysicalDeviceProperties2(physical_, &tfpp);
         features_.transform_feedback_queries = tfp.transformFeedbackQueries == VK_TRUE;
+        limits_.max_transform_feedback_buffers = tfp.maxTransformFeedbackBuffers;
     }
     features_.graphics_pipeline_library = x_gpl && agpl.graphicsPipelineLibrary;
     if (features_.graphics_pipeline_library) {

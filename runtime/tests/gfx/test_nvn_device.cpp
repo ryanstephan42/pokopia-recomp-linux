@@ -120,15 +120,15 @@ NXTEST(device_get_integer_known_and_unknown_values) {
     get(&dev, NVN_DEVICE_INFO_UNIFORM_BUFFER_ALIGNMENT, &v);
     CHECK(v == 256);
     get(&dev, NVN_DEVICE_INFO_MAX_TEXTURE_SIZE, &v);
-    CHECK(v == 16384);
+    CHECK(v == 0); // CPU stub has no native hardware capabilities.
     get(&dev, NVN_DEVICE_INFO_API_MAJOR_VERSION, &v);
     CHECK(v == 55);
     get(&dev, NVN_DEVICE_INFO_API_MINOR_VERSION, &v);
     CHECK(v == 15);
     get(&dev, NVN_DEVICE_INFO_TEXTURE_BINDINGS_PER_STAGE, &v);
-    CHECK(v == 32);
+    CHECK(v == 0);
     get(&dev, NVN_DEVICE_INFO_MAX_TEXTURE_LAYERS, &v);
-    CHECK(v == 2048);
+    CHECK(v == 0);
     // a value past the end of the table is written as 0
     v = 77;
     get(&dev, static_cast<NVNdeviceInfo>(0x62), &v);

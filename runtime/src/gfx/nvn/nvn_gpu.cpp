@@ -24,6 +24,10 @@
 #include "nxrt/lowlat.h"
 #include "vk_gauges.h"
 #include "nvn_gpu_internal.h"
+#include "nvn_device_caps.h"
+#ifdef _WIN32
+#include "astc2bc7.h"
+#endif
 #include "nvn_impl.h"
 #include "nvn_pipeline.h"
 #include "nvn_present_pass.h"
@@ -67,6 +71,8 @@ struct Deferred {
 
 struct Gpu {
     gfx::Device* dev = nullptr;
+    DeviceInfoCaps info_caps{};
+    std::array<std::atomic_bool, 0x62> info_reported{};
     gfx::Renderer* rend = nullptr;
     FrameLimiter* limiter = nullptr;
     bool keep_aspect = false;
@@ -877,6 +883,19 @@ uint64_t timestamp_ns() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()) + 1000000000ull;
 }
 
+int device_info(int info, int virtual_value) {
+    static const DeviceInfoCaps absent{};
+    static std::array<std::atomic_bool, 0x62> absent_reported{};
+    const int value = device_info_with_caps(info, virtual_value, g ? g->info_caps : absent);
+    if (info >= 0 && info < static_cast<int>(absent.size()) && !virtual_device_info(info) && value != virtual_value) {
+        auto& reported = g ? g->info_reported : absent_reported;
+        if (!reported[static_cast<size_t>(info)].exchange(true, std::memory_order_relaxed))
+            NXLOG_W(kTag, "device query 0x%x: console %d, implemented native capability %d%s",
+                    info, virtual_value, value, g ? "" : " (no NVN backend)");
+    }
+    return value;
+}
+
 std::string unsupported_report() {
     std::string out;
     if (!g) return out;
@@ -895,6 +914,19 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
     if (g) return g->dev == &dev;
     auto* gp = new Gpu();
     gp->dev = &dev;
+    VkFormatProperties stencil{};
+    vkGetPhysicalDeviceFormatProperties(dev.physical(), VK_FORMAT_S8_UINT, &stencil);
+    constexpr VkFormatFeatureFlags stencil_usage = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+#ifdef _WIN32
+    const bool cpu_astc = !dev.features().astc_ldr && dev.features().bc && a2b_init(nullptr) == A2B_OK;
+#else
+    const bool cpu_astc = false; // The POSIX provider explicitly has no CPU transcoder.
+#endif
+    gp->info_caps = make_device_info_caps(dev.features(), dev.properties().limits, dev.limits_ext(),
+                                         (stencil.optimalTilingFeatures & stencil_usage) == stencil_usage, cpu_astc);
+    if (dev.properties().limits.maxUniformBufferRange < 65536)
+        NXLOG_E(kTag, "translated driver c[0] needs a 65536-byte uniform range; device limit is %u: shader path unsupported",
+                dev.properties().limits.maxUniformBufferRange);
     gp->rend = rend;
     gp->limiter = limiter;
     gp->keep_aspect = keep_aspect;

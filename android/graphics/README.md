@@ -130,13 +130,37 @@ Shader int64, geometry, fragment interlock, BC/ASTC and external-host-memory
 support must be assessed against the actual game operations. Optional
 feature bits or a successful device creation alone are not game readiness.
 
+`nvnDeviceGetInteger` preserves guest ABI/layout values (including 64 KiB pool
+pages and 256-byte guest uniform alignment), but clamps hardware limits to
+the initialized backend and replay implementation. Queries work before a
+guest `NVNdevice` exists, provided the host backend has already initialized.
+Without that backend hardware capabilities are zero, not console defaults.
+NVN2 version/compiler constants remain NVN2 values; its 32-slot vertex claims
+are capped to the replay implementation's 16 slots and physical device limits.
+Descriptor limits conservatively budget five graphics stages and three
+internal uniform buffers. Each shader still needs per-program validation.
+
+Min/max filtering, DrawTexture, conservative/advanced/coverage raster modes,
+viewport swizzle, passthrough geometry, programmable sample locations and
+the NVN debug layer report unsupported. Generic sparse-packaged-texture and
+zero-from-unmapped-page guarantees also remain unavailable: the existing
+per-format sparse path does not establish those blanket guarantees.
+Unobservable console L2 capacity is not invented. ASTC support requires native
+ASTC or an initialized CPU transcoder with supported BC output; Android has
+no such CPU transcoder. Stencil8 requires sampled/attachment format support.
+The translated driver-constant path still uses a fixed 64 KiB uniform range;
+a smaller Vulkan uniform range emits an explicit shader-path error, even
+though a clear/present proof can pass. None of these corrections opens the
+game graphics-boot gate.
+
 ## Software-only host check
 
 ```sh
 cmake -S android/graphics -B android/build/graphics-host -G Ninja \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_BUILD_TYPE=Release
-cmake --build android/build/graphics-host --target pokopia_graphics_probe -j 2
+cmake --build android/build/graphics-host \
+  --target pokopia_graphics_probe pokopia_nvn_device_caps_tests -j 2
 VK_DRIVER_FILES=/explicit/path/to/software/lvp_icd.json \
   ctest --test-dir android/build/graphics-host --output-on-failure
 ```

@@ -109,7 +109,7 @@ struct DeviceFeatures {
     bool sampler_anisotropy = false, independent_blend = false, depth_clamp = false, fill_mode_non_solid = false;
     bool timeline_semaphore = false, dynamic_rendering = false, synchronization2 = false;
     // Enabled for the NVN back end (everything the GPU offers is enabled; these flags say what is there).
-    bool geometry_shader = false, shader_float64 = false, shader_int64 = false, dual_src_blend = false, logic_op = false;
+    bool geometry_shader = false, tessellation_shader = false, shader_float64 = false, shader_int64 = false, dual_src_blend = false, logic_op = false;
     bool multi_viewport = false, depth_bounds = false, depth_bias_clamp = false, wide_lines = false, large_points = false;
     bool image_cube_array = false, shader_draw_parameters = false, sampler_mirror_clamp_to_edge = false;
     bool descriptor_indexing = false, host_query_reset = false;
@@ -139,6 +139,7 @@ struct DeviceLimitsExt {
     uint32_t min_subgroup_size = 0, max_subgroup_size = 0, required_subgroup_stages = 0;
     bool subgroup_size_control = false;
     uint32_t max_memory_allocation_count = 0;
+    uint32_t max_transform_feedback_buffers = 0;
 };
 
 class Device {

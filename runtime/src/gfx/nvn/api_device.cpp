@@ -96,27 +96,28 @@ void nvnDeviceSetCheckpointMaxCallStacksDepth(NVNdevice*, int) {}
 
 void nvnDeviceGetInteger(const NVNdevice* device, NVNdeviceInfo info, int* out) {
     if (!out) return;
-    (void)device;   // the values do not depend on the device (the game asks before and after nvnDeviceInitialize)
+    (void)device;   // The game also queries before creating the guest NVNdevice.
+    int value = device_info_value(static_cast<int>(info));
     if (game::info().platform == game::Platform::Switch2) {
         // NVN2 (Switch 2 SDK 20.5, docs/nvn2_abi.md section 1): the values that differ from NVN1; the rest keep NVN1's numbering.
         switch (static_cast<int>(info)) {
-            case 0x00: *out = 231; return;          // API_MAJOR_VERSION
-            case 0x01: *out = 30; return;           // API_MINOR_VERSION
-            case 0x06: *out = 32; return;           // VERTEX_BUFFER_BINDINGS
-            case 0x0E: *out = 32; return;           // VERTEX_ATTRIBUTES
-            case 0x1A: *out = 0x4000; return;       // SHADER_SCRATCH_MEMORY_GRANULARITY
-            case 0x1C: case 0x1F: *out = 1024; return;
-            case 0x20: *out = 0x7FFFFFFF; return;   // MAX_COMPUTE_DISPATCH_WORK_GROUPS_X
-            case 0x2C: *out = 16; return;           // MAX_TEXTURE_LEVELS
-            case 0x2E: case 0x2F: *out = 201; return;   // GLSLC max/min supported GPU code major
-            case 0x30: *out = 17; return;           // GLSLC max supported GPU code minor
-            case 0x31: *out = 0; return;            // GLSLC min supported GPU code minor
-            case 0x4E: *out = 2048; return;         // SHADER_CODE_MEMORY_POOL_PADDING_SIZE
-            case 0x5A: *out = 0; return;            // SUPPORTS_DEBUG_LAYER
+            case 0x00: value = 231; break;          // API_MAJOR_VERSION
+            case 0x01: value = 30; break;           // API_MINOR_VERSION
+            case 0x06: value = 32; break;           // VERTEX_BUFFER_BINDINGS
+            case 0x0E: value = 32; break;           // VERTEX_ATTRIBUTES
+            case 0x1A: value = 0x4000; break;       // SHADER_SCRATCH_MEMORY_GRANULARITY
+            case 0x1C: case 0x1F: value = 1024; break;
+            case 0x20: value = 0x7FFFFFFF; break;   // MAX_COMPUTE_DISPATCH_WORK_GROUPS_X
+            case 0x2C: value = 16; break;           // MAX_TEXTURE_LEVELS
+            case 0x2E: case 0x2F: value = 201; break;   // GLSLC max/min supported GPU code major
+            case 0x30: value = 17; break;           // GLSLC max supported GPU code minor
+            case 0x31: value = 0; break;            // GLSLC min supported GPU code minor
+            case 0x4E: value = 2048; break;         // SHADER_CODE_MEMORY_POOL_PADDING_SIZE
+            case 0x5A: value = 0; break;            // SUPPORTS_DEBUG_LAYER
             default: break;
         }
     }
-    *out = device_info_value(static_cast<int>(info));
+    *out = be::gpu::device_info(static_cast<int>(info), value);
 }
 
 uint64_t nvnDeviceGetCurrentTimestampInNanoseconds(const NVNdevice* device) {

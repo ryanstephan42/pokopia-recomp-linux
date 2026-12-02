@@ -85,4 +85,11 @@ else()
     "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn"
     "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
   target_link_libraries(pokopia_guest_nvn_probe PRIVATE nxrt_android_nvn)
+  add_executable(pokopia_nvn_device_caps_tests
+    "${runtime}/tests/test_main.cpp" "${runtime}/tests/gfx/test_nvn_device_caps.cpp"
+    "${runtime}/src/gfx/nvn/nvn_device_caps.cpp")
+  target_include_directories(pokopia_nvn_device_caps_tests PRIVATE "${runtime}/tests" "${runtime}/src/gfx/nvn")
+  target_compile_definitions(pokopia_nvn_device_caps_tests PRIVATE NXRT_TEST_ASSET_FREE)
+  target_link_libraries(pokopia_nvn_device_caps_tests PRIVATE nxrt_android_graphics)
+  add_test(NAME android_nvn_device_capabilities COMMAND pokopia_nvn_device_caps_tests)
 endif()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "guest_scene.h"
 #include "nvn_app.h"
+#include "nxrt/game.h"
 
 #include <array>
 #include <cmath>
@@ -18,6 +19,25 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     if (!command) return fail("NVN command-buffer initialization failed");
     auto* cb = command->obj.get();
     auto& api = app.api;
+    auto query = [&](NVNdeviceInfo name) {
+        int value = -1;
+        api.nvnDeviceGetInteger(app.device.get(), name, &value);
+        return value;
+    };
+    const auto* previous_game = game::current();
+    game::Info synthetic_switch2{};
+    synthetic_switch2.platform = game::Platform::Switch2;
+    game::set_current(&synthetic_switch2);
+    const auto& limits = app.dev->properties().limits;
+    const bool queries_ok = query(NVN_DEVICE_INFO_API_MAJOR_VERSION) == 231 &&
+        query(NVN_DEVICE_INFO_UNIFORM_BUFFER_ALIGNMENT) == 256 &&
+        query(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES) == static_cast<int>(std::min(16u, limits.maxVertexInputAttributes)) &&
+        query(NVN_DEVICE_INFO_MAX_COMPUTE_WORK_GROUP_SIZE_X) == static_cast<int>(std::min(1024u, limits.maxComputeWorkGroupSize[0])) &&
+        query(NVN_DEVICE_INFO_MAX_TEXTURE_SIZE) == static_cast<int>(std::min({16384u, limits.maxImageDimension1D, limits.maxImageDimension2D})) &&
+        query(NVN_DEVICE_INFO_SUPPORTS_MIN_MAX_FILTERING) == 0 && query(NVN_DEVICE_INFO_SUPPORTS_DRAW_TEXTURE) == 0 &&
+        query(NVN_DEVICE_INFO_SUPPORTS_SAMPLE_LOCATIONS) == 0;
+    game::set_current(previous_game);
+    if (!queries_ok) return fail("NVN2 device queries exceed the enabled Vulkan/implemented replay capabilities");
     std::array<uint32_t, 16> pattern{};
     const auto source = app.make_buffer(sizeof(pattern));
     const auto destination = app.make_buffer(sizeof(pattern));

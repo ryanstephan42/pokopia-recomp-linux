@@ -69,5 +69,6 @@ void set_window_modes(int origin_mode, int depth_mode);
 
 // ---- device facts for the api files ------------------------------------------------------------------------------------
 uint64_t timestamp_ns();                       // nvnDeviceGetCurrentTimestampInNanoseconds
+int device_info(int info, int virtual_value);   // ABI constants survive; native facts require a real backend.
 
 }  // namespace nxrt::nvn::be::gpu
