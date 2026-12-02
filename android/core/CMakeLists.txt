@@ -48,6 +48,8 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/am.cpp"
   "${runtime}/src/services/aoc.cpp"
   "${runtime}/src/services/ectx_posix.cpp"
+  "${runtime}/src/services/fs.cpp"
+  "${runtime}/src/services/fs_romfs.cpp"
   "${runtime}/src/services/network.cpp"
   "${runtime}/src/services/time.cpp"
   "${runtime}/src/services/timezone.cpp")

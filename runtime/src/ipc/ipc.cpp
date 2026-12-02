@@ -119,6 +119,7 @@ void fill_request_buffers(const hipc::Message& m, Request& req) {
     req.in_copy = m.copy;
     req.in_move = m.move;
     req.pid = m.has_pid ? m.pid : 0;
+    req.has_pid = m.has_pid;
 }
 
 // Runs the handler of `svc` (not under the lock). A C++ exception becomes kInvalidState and drops the outputs.

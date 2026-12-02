@@ -35,6 +35,21 @@ exists. The legacy Windows stub session is not an Android GPU implementation.
 Enabling only the Windows graphics-boot stand-ins without the actual host NVN
 renderer would falsely claim readiness and is not part of this CPU proof.
 
+`register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
+It reuses the production virtual RomFS tables and reads source files on demand,
+without copying a full image or writing into the source. The SDK can use its
+own `MountRom` parser through `OpenDataStorageByCurrentProcess` and actual
+`IStorage` size/read operations. `SetCurrentProcess` validates the zero inline
+placeholder and the send-PID descriptor, binding that service instance to the
+single emulated process. Domain objects and cloned sessions retain that state;
+zero in the PID slot alone is not evidence that the descriptor is absent.
+POSIX reads use rooted descriptors, reject symlinks/special files and report
+truncation/I/O failures. Saves, writable filesystems, access-log setters,
+indexed/other-program mounts and `OperateRange` remain explicitly unsupported;
+the Windows service registrations are unchanged. Registration scans the named
+tree, so callers must obtain access authorization before invoking it with real
+assets. No ROMFS is bundled in either APK or automatically loaded on a phone.
+
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
 every truncated input prefix, undersized output, and a descriptor address outside

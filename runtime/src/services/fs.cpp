@@ -10,10 +10,12 @@
 // The commit/recovery design is smo-recomp runtime/fs/nnfs.c (GPL-3.0), see fs_volume.h.
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -36,10 +38,11 @@ namespace {
 using ipc::Request;
 using ipc::Response;
 using ipc::Service;
-using fs::Volume;
-
-constexpr size_t kPathBuf = 0x301;
 constexpr uint32_t kUnsupportedWrite = fs::rc::kReadOnlyFileSystem;
+
+#ifdef _WIN32
+using fs::Volume;
+constexpr size_t kPathBuf = 0x301;
 
 // ---- process-wide state ---------------------------------------------------------------------------------------------------------
 
@@ -395,12 +398,21 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
     });
 }
 
+#endif
+
 std::shared_ptr<Service> make_storage_rom(std::shared_ptr<fs::RomfsImage> img) {
     return make_iface("nn::fssrv::sf::IStorage", [img](Service& s) {
         s.add_cmd(0, "Read", [img](Request& req, Response&) -> uint32_t {
+#ifndef _WIN32
+            if (req.in_size < 16) return fs::rc::kInvalidArgument;
+#endif
             const int64_t off = req.arg<int64_t>(0);
             const int64_t size = req.arg<int64_t>(8);
             if (off < 0 || size < 0) return fs::rc::kOutOfRange;
+#ifndef _WIN32
+            if (static_cast<uint64_t>(off) > img->size() ||
+                static_cast<uint64_t>(size) > img->size() - static_cast<uint64_t>(off)) return fs::rc::kOutOfRange;
+#endif
             if (size == 0) return 0;
             const ipc::Buffer out = req.out_buf(0);
             if (!out.addr || out.size < static_cast<uint64_t>(size)) return fs::rc::kInvalidArgument;
@@ -414,12 +426,19 @@ std::shared_ptr<Service> make_storage_rom(std::shared_ptr<fs::RomfsImage> img) {
             rsp.push<int64_t>(static_cast<int64_t>(img->size()));
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(5, "OperateRange", [](Request&, Response& rsp) -> uint32_t {
             rsp.out.insert(rsp.out.end(), 0x40, uint8_t{0});
             return 0;
         });
+#endif
     });
 }
+
+}  // namespace
+
+#ifdef _WIN32
+namespace {
 
 std::shared_ptr<fs::RomfsImage> rom_image() {
     std::lock_guard<std::mutex> lk(st().mu);
@@ -821,5 +840,52 @@ uint32_t account_save_size(uint64_t uid_hi, uint64_t uid_lo, int64_t* size, int6
 }
 
 }  // namespace fsapi
+
+#else
+
+bool register_romfs_service(const std::string& directory) {
+    if (!stdfs::path(directory).is_absolute()) {
+        NXLOG_E("fs", "Read-only RomFS registration requires an explicit absolute directory");
+        return false;
+    }
+    auto image = std::make_shared<fs::RomfsImage>();
+    std::string error;
+    if (!image->build(directory, &error)) {
+        NXLOG_E("fs", "Read-only RomFS registration failed: %s", error.c_str());
+        return false;
+    }
+    if (image->size() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        NXLOG_E("fs", "Read-only RomFS exceeds the IStorage signed size range");
+        return false;
+    }
+    add("fsp-srv", [image] {
+        auto service = std::make_shared<Service>("fsp-srv");
+        auto initialized = std::make_shared<std::atomic_bool>(false);
+        service->add_cmd(1, "SetCurrentProcess", [initialized](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 8 || req.arg<uint64_t>(0) != 0 || !req.has_pid) {
+                NXLOG_W("fs", "SetCurrentProcess requires the PID placeholder and descriptor");
+                return fs::rc::kInvalidArgument;
+            }
+            // This factory is scoped to one emulated process, not a caller-selected host path.
+            initialized->store(true);
+            return 0;
+        });
+        service->add_cmd(200, "OpenDataStorageByCurrentProcess", [image, initialized](Request&, Response& rsp) -> uint32_t {
+            if (!initialized->load()) {
+                NXLOG_W("fs", "OpenDataStorageByCurrentProcess before SetCurrentProcess");
+                return fs::rc::kInvalidArgument;
+            }
+            rsp.push_object(make_storage_rom(image));
+            return 0;
+        });
+        return service;
+    });
+    const auto stats = image->stats();
+    NXLOG_I("fs", "Read-only RomFS registered: %u files, %u directories, %llu data bytes",
+            stats.files, stats.dirs, static_cast<unsigned long long>(stats.data_bytes));
+    return true;
+}
+
+#endif
 
 }  // namespace nxrt::services

@@ -140,6 +140,14 @@ uint32_t at32(const std::vector<uint8_t>& v, size_t off) {
     return x;
 }
 
+#ifndef _WIN32
+uint64_t at64(const std::vector<uint8_t>& v, size_t off) {
+    uint64_t x = 0xDEADDEADDEADDEADull;
+    if (off + 8 <= v.size()) std::memcpy(&x, v.data() + off, 8);
+    return x;
+}
+#endif
+
 // CMIF result of a non-domain reply (SFCO at +0) or of a domain reply (SFCO at +16).
 uint32_t result_of(const Reply& r, size_t sfco_at = 0) { return at32(r.msg.raw, sfco_at + 8); }
 
@@ -303,6 +311,74 @@ Reply submit_context(uint32_t handle, uint32_t method, const std::vector<uint8_t
     CHECK_EQ(send_msg(wire, handle, message), 0u);
     return reply_of(wire);
 }
+}
+
+NXTEST(romfs_mount_uses_real_domain_storage_and_rejects_writes_or_invalid_reads) {
+    fresh();
+    ContextDirectory directory;
+    REQUIRE(!directory.root.empty());
+    const auto source = directory.root / "payload.bin";
+    const std::string payload("synthetic\0ROMFS", 15);
+    context_file(source, payload);
+    CHECK(!nxrt::services::register_romfs_service("relative-root"));
+    REQUIRE(nxrt::services::register_romfs_service(directory.root.string()));
+    GuestPage memory;
+    REQUIRE(memory.addr != 0);
+    auto* out = reinterpret_cast<uint8_t*>(memory.addr);
+    const auto fsp = get_service(connect("sm:"), "fsp-srv");
+    const auto root = convert(fsp);
+    Buf wire;
+    CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 200, {})), 0u);
+    CHECK(result_of(reply_of(wire), 16) != 0u);
+    auto initialize = domain_msg(root, 1, 1, pack(uint64_t{0}));
+    CHECK_EQ(send_msg(wire, fsp, initialize), 0u);
+    CHECK(result_of(reply_of(wire), 16) != 0u); // A zero PID without its descriptor is not initialization.
+    initialize.has_pid = true;
+    CHECK_EQ(send_msg(wire, fsp, initialize), 0u);
+    CHECK_EQ(result_of(reply_of(wire), 16), 0u);
+    CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 200, {})), 0u);
+    auto reply = reply_of(wire);
+    CHECK_EQ(result_of(reply, 16), 0u);
+    REQUIRE(at32(reply.msg.raw, 0) == 1u);
+    CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+    const auto storage = at32(reply.msg.raw, 32);
+    CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 2, 0, {})), 0u);
+    auto storage_call = [&](uint32_t command, const std::vector<uint8_t>& args, uint64_t capacity = 0) {
+        auto message = domain_msg(storage, 1, command, args);
+        if (capacity) message.recv.push_back({memory.addr, capacity, 0});
+        CHECK_EQ(send_msg(wire, fsp, message), 0u);
+        return reply_of(wire);
+    };
+    reply = storage_call(4, {});
+    CHECK_EQ(result_of(reply, 16), 0u);
+    const auto image_size = at64(reply.msg.raw, 32);
+    REQUIRE(image_size > 0x200);
+    CHECK_EQ(result_of(storage_call(0, pack(int64_t{0}, int64_t{0x50}), 0x50), 16), 0u);
+    const std::vector<uint8_t> header(out, out + 0x50);
+    CHECK_EQ(at64(header, 0), uint64_t{0x50});
+    const auto file_table = at64(header, 0x38), data_partition = at64(header, 0x48);
+    REQUIRE(file_table < image_size);
+    CHECK_EQ(result_of(storage_call(0, pack(static_cast<int64_t>(file_table), int64_t{0x2b}), 0x2b), 16), 0u);
+    const std::vector<uint8_t> entry(out, out + 0x2b);
+    CHECK_EQ(at32(entry, 0x1c), 11u);
+    CHECK(std::memcmp(out + 0x20, "payload.bin", 11) == 0);
+    CHECK_EQ(at64(entry, 0x10), static_cast<uint64_t>(payload.size()));
+    const auto file_offset = data_partition + at64(entry, 8);
+    const auto read_args = pack(static_cast<int64_t>(file_offset), static_cast<int64_t>(payload.size()));
+    std::memset(out, 0xcc, 0x1000);
+    CHECK_EQ(result_of(storage_call(0, read_args, payload.size()), 16), 0u);
+    CHECK(std::memcmp(out, payload.data(), payload.size()) == 0);
+    CHECK_EQ(out[payload.size()], uint8_t{0xcc});
+    CHECK(result_of(storage_call(0, {}, 0x50), 16) != 0u);
+    CHECK(result_of(storage_call(0, pack(int64_t{-1}, int64_t{1}), 1), 16) != 0u);
+    CHECK(result_of(storage_call(0, pack(static_cast<int64_t>(image_size), int64_t{1}), 1), 16) != 0u);
+    CHECK(result_of(storage_call(0, read_args, payload.size() - 1), 16) != 0u);
+    CHECK(result_of(storage_call(1, read_args), 16) != 0u);
+    CHECK(result_of(storage_call(3, pack(int64_t{0})), 16) != 0u);
+    CHECK(result_of(storage_call(5, {}), 16) != 0u);
+    CHECK_EQ(context_bytes(source), payload);
+    context_file(source, "");
+    CHECK(result_of(storage_call(0, read_args, payload.size()), 16) != 0u);
 }
 
 NXTEST(error_context_retains_initial_and_incremental_payload_across_reopen) {

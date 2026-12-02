@@ -40,6 +40,9 @@ bool register_error_context_service(const std::string& directory);
 // Read-only production time:u, using host UTC/monotonic clocks and explicit UTC rules.
 // Other configured zones fail registration; no firmware timezone database is loaded.
 bool register_time_user_service();
+// Read-only virtual RomFS IStorage for the SDK's own MountRom parser.
+// Explicit source directory; no save, log, device or writable filesystem APIs.
+bool register_romfs_service(const std::string& directory);
 #endif
 // Resets volatile service state (tests, a restart of the guest), not persistent diagnostic records.
 void reset_all();

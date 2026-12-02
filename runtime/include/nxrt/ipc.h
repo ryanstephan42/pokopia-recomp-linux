@@ -35,6 +35,7 @@ struct Request {
     const uint8_t* in = nullptr;           // raw arguments: after the SFCI header (CMIF) or the whole raw payload (TIPC)
     size_t in_size = 0;
     uint64_t pid = 0;                      // process id sent with the request (0 if none)
+    bool has_pid = false;                 // distinguishes a kernel PID placeholder from a missing descriptor
     std::vector<uint32_t> in_copy, in_move;           // handles sent along
     std::vector<Buffer> a, b, w, x, c;                // A (send), B (receive), W (exchange), X (pointer), C (receive list) buffers
     std::vector<std::shared_ptr<Service>> in_services;    // interfaces passed in: domain objects or moved session handles, resolved (null = invalid)
