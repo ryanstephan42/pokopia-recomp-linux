@@ -30,6 +30,11 @@ It is a configured result, not an immediate exit request or evidence of failure.
 Unset and ResultSuccess are distinct; closing the IPC session does not erase it.
 This does not implement process exit or publish/upload diagnostics.
 
+`GetGraphicsSupervisor` fails explicitly on POSIX until a real graphics backend
+exists. The legacy Windows stub session is not an Android GPU implementation.
+Enabling only the Windows graphics-boot stand-ins without the actual host NVN
+renderer would falsely claim readiness and is not part of this CPU proof.
+
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
 every truncated input prefix, undersized output, and a descriptor address outside

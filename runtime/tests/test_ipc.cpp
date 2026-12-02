@@ -608,6 +608,27 @@ NXTEST(applet_termination_result_is_owned_process_state_not_an_exit_request) {
     nxrt::kernel::handle_close(factory);
     CHECK(nxrt::services::amctl::termination_result() == 0u);
 }
+
+NXTEST(posix_applet_does_not_hand_out_a_dummy_graphics_supervisor) {
+    fresh();
+    nxrt::services::register_am();
+    const auto factory = get_service(connect("sm:"), "appletOE");
+    Buf wire;
+    CHECK_EQ(send_msg(wire, factory, cmif(0)), 0u);
+    auto reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto proxy = reply.msg.move[0];
+    CHECK_EQ(send_msg(wire, proxy, cmif(1)), 0u);
+    reply = reply_of(wire);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto controller = reply.msg.move[0];
+    const auto handles = nxrt::kernel::handle_count();
+    CHECK_EQ(send_msg(wire, controller, cmif(2000)), 0u);
+    reply = reply_of(wire);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kNotImplemented);
+    CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
+}
 #endif
 
 NXTEST(sm_register_client_replies_ok) {

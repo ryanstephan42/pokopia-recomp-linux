@@ -489,13 +489,19 @@ ServicePtr make_common_state_getter() {
 // ISelfController: exit, the notification flags (real state), the display layers, the idle and sleep settings.
 ServicePtr make_self_controller() {
     return make_iface("ISelfController", [](Service& s) {
-        // Switch 2 ([S2], switchbrew): 2000 GetGraphicsSupervisor hands out a TIPC session (a move handle, also from a domain);
-        // 2100-2402 switch recording / sharing / copyright layers and audio sharing on or off, which a PC run has nothing to do for.
+        // The actual SDK consumes a copy handle here. The legacy Windows path is
+        // unchanged; POSIX must not advertise a graphics backend through a stub.
         s.add_cmd(2000, "GetGraphicsSupervisor", [](Request&, Response& rsp) -> uint32_t {
+#ifdef _WIN32
             const uint32_t h = create_session_handle(std::make_shared<ipc::StubService>("GraphicsSupervisor"));
             if (!h) return kernel::kStubService;
             rsp.out_move.push_back(h);
             return 0;
+#else
+            (void)rsp;
+            NXLOG_W("am", "GetGraphicsSupervisor unavailable in POSIX: no real graphics backend");
+            return kernel::kNotImplemented;
+#endif
         });
         for (uint32_t id : {2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
             s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [](Request&, Response&) -> uint32_t { return 0; });
