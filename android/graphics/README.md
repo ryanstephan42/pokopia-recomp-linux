@@ -152,6 +152,8 @@ The translated driver-constant path still uses a fixed 64 KiB uniform range;
 a smaller Vulkan uniform range emits an explicit shader-path error, even
 though a clear/present proof can pass. None of these corrections opens the
 game graphics-boot gate.
+The host controls FIFO/Immediate presentation; the guest present-interval
+setter currently only stores metadata, so its maximum interval reports zero.
 
 On POSIX both NVN lookup routes return null, with diagnostics, for known but
 unimplemented entrypoints as well as unknown names. Legacy `unknown=stub`

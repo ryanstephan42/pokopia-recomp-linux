@@ -50,8 +50,7 @@ DeviceInfoCaps make_device_info_caps(const gfx::DeviceFeatures& f, const VkPhysi
     c[NVN_DEVICE_INFO_SUPPORTS_STENCIL8_FORMAT] = stencil8;
     c[NVN_DEVICE_INFO_SUPPORTS_ASTC_FORMATS] = f.astc_ldr || cpu_astc;
     c[NVN_DEVICE_INFO_SUPPORTS_FRAGMENT_SHADER_INTERLOCK] = f.fragment_shader_interlock;
-    // FIFO/Immediate are implemented, not an arbitrary number of vblank intervals.
-    c[NVN_DEVICE_INFO_MAX_PRESENT_INTERVAL] = 1;
+    // The host chooses presentation mode; the NVN interval setter currently only stores guest metadata.
     return c;
 }
 }  // namespace nxrt::nvn::be

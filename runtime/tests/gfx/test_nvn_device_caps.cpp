@@ -67,6 +67,7 @@ NXTEST(enabled_features_and_verified_format_providers_only) {
     CHECK(caps[NVN_DEVICE_INFO_SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES] == 0);
     CHECK(caps[NVN_DEVICE_INFO_SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES] == 0);
     CHECK(caps[NVN_DEVICE_INFO_SUPPORTS_SAMPLE_LOCATIONS] == 0);
+    CHECK(caps[NVN_DEVICE_INFO_MAX_PRESENT_INTERVAL] == 0);
 }
 
 NXTEST(no_backend_preserves_guest_abi_not_console_hardware_claims) {
