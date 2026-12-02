@@ -995,6 +995,51 @@ NXTEST(posix_performance_notifications_and_events_follow_actual_transitions) {
     CHECK(a.messages() == std::vector<uint32_t>({95}));
 }
 
+NXTEST(posix_performance_functions_share_the_overclock_request_and_use_boolean_payloads) {
+    AppletWire a;
+    const auto performance = a.sub(a.proxy, 40);
+    auto enabled = [&] {
+        const auto reply = a.call(performance, 0);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+        return at32(reply.msg.raw, 16) & 0xffu;
+    };
+    auto apm_enabled = [&] {
+        const auto reply = a.call(a.apm, 6);
+        CHECK_EQ(result_of(reply), 0u);
+        return at32(reply.msg.raw, 16) & 0xffu;
+    };
+    CHECK_EQ(enabled(), 0u);
+    CHECK_EQ(result_of(a.call(performance, 1, pack(uint8_t{1}))), 0u);
+    CHECK_EQ(enabled(), 1u);
+    CHECK_EQ(apm_enabled(), 1u);
+    CHECK_EQ(result_of(a.call(a.session, 2, pack(uint8_t{0}))), 0u);
+    CHECK_EQ(enabled(), 0u);
+    CHECK_EQ(result_of(a.call(a.session, 2, pack(uint8_t{1}))), 0u);
+    CHECK_EQ(enabled(), 1u);
+    CHECK_EQ(result_of(a.call(performance, 1, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+
+    const auto object = nxrt::kernel::handle_as<nxrt::ipc::KSession>(performance);
+    REQUIRE(object && object->svc);
+    Request request;
+    Response response;
+    CHECK_EQ(object->svc->handle(request, response), 0u);
+    CHECK(response.out == std::vector<uint8_t>{1});
+    request.cmd = 1;
+    response = {};
+    CHECK_EQ(object->svc->handle(request, response), nxrt::kernel::kInvalidCombination);
+    CHECK(response.out.empty());
+    const auto handles = nxrt::kernel::handle_count();
+    const auto unknown = a.call(performance, 2);
+    CHECK_EQ(result_of(unknown), kStub);
+    CHECK(unknown.msg.copy.empty() && unknown.msg.move.empty());
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
+    CHECK_EQ(enabled(), 1u);
+    CHECK_EQ(apm_enabled(), 1u);
+    nxrt::services::am_reset();
+    CHECK_EQ(enabled(), 0u);
+}
+
 NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_changes) {
     AppletWire a;
     const auto scaling = a.sub(a.proxy, 60);
@@ -1013,7 +1058,6 @@ NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_cha
         refused(a.functions, command);
     for (uint32_t command : {1u, 2u, 3u, 4u, 5u}) refused(a.system, command);
     refused(a.system, 1, pack(uint32_t{1}));
-    refused(a.proxy, 40);
     refused(scaling, 1050);
     refused(a.self, 10, pack(uint32_t{1}));
     refused(a.self, 62, pack(uint32_t{1}));

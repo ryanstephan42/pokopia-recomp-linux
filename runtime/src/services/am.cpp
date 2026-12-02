@@ -1634,6 +1634,25 @@ ServicePtr make_application_functions() {
     });
 }
 
+#ifndef _WIN32
+ServicePtr make_performance_functions() {
+    return make_iface("IPerformanceFunctions", [](Service& s) {
+        s.add_cmd(0, "IsCpuOverclockEnabled", [](Request&, Response& rsp) -> uint32_t {
+            rsp.push<uint8_t>(amctl::performance_snapshot().cpu_overclock_enabled ? 1 : 0);
+            return 0;
+        });
+        s.add_cmd(1, "SetCpuOverclockEnabled", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) {
+                NXLOG_W("am", "SetCpuOverclockEnabled: expected a Boolean overclock request");
+                return kernel::kInvalidCombination;
+            }
+            amctl::set_cpu_overclock_enabled(req.arg<uint8_t>(0) != 0);
+            return 0;
+        });
+    });
+}
+#endif
+
 // IApplicationProxy: the interfaces of one application. Display, process-winding and debug functions are empty here.
 ServicePtr make_application_proxy() {
     return make_iface("IApplicationProxy", [](Service& s) {
@@ -1657,16 +1676,14 @@ ServicePtr make_application_proxy() {
             rsp.push_object(make_iface("IDisplayController", [](Service&) {}));
             return 0;
         });
-        // Switch 2 (switchbrew [S2]): 40 IPerformanceFunctions, 60 IGraphicsScalingParametersFunctions. Commands unknown so far:
-        // stub objects that log what the game asks of them.
+        // Switch 2 (switchbrew [S2]): 40 IPerformanceFunctions, 60 IGraphicsScalingParametersFunctions.
         s.add_cmd(40, "GetPerformanceFunctions", [](Request&, Response& rsp) -> uint32_t {
 #ifdef _WIN32
             rsp.push_object(std::make_shared<ipc::StubService>("IPerformanceFunctions"));
             return 0;
 #else
-            (void)rsp;
-            NXLOG_W("am", "GetPerformanceFunctions: Switch 2 protocol not implemented by the POSIX backend");
-            return kernel::kNotImplemented;
+            rsp.push_object(make_performance_functions());
+            return 0;
 #endif
         });
         s.add_cmd(60, "GetGraphicsScalingParametersFunctions", [](Request&, Response& rsp) -> uint32_t {

@@ -85,9 +85,13 @@ extension, identity and external notification events are not simulated with
 inert handles or success-only setters. Disabling an unavailable subscription
 or capture control can succeed when it is already disabled. Configuration
 notification delivery is not assigned a guessed message ID: 32 is CEC standby,
-not performance configuration. Switch 2 `IPerformanceFunctions` acquisition
-also fails explicitly until its protocol is implemented. This is a bounded
-applet/performance batch, not exhaustive SDK interface coverage.
+not performance configuration. Switch 2 `IPerformanceFunctions` implements the
+two established Boolean overclock-request methods: command 0 has no input and
+returns one byte; command 1 takes one Boolean byte and has no output payload.
+They share the same process-owned request flag as APM, not a second per-session
+copy or physical Android clock control. Unknown methods still fail explicitly.
+This is a bounded applet/performance implementation, not exhaustive SDK
+interface coverage.
 
 `GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
 NVN renderer does not implement the console GraphicsSupervisor protocol.
