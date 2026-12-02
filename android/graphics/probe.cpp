@@ -4,8 +4,12 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
+#include <thread>
 
+#include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
+#include "nxrt/gauge.h"
 
 namespace {
 uint32_t attempted_presents = 0;
@@ -25,6 +29,10 @@ int main() {
     }
     nxrt::ft::start_from_config();
     std::atexit(nxrt::ft::stop);
+    nxrt::hitch_start();
+    std::atexit(nxrt::hitch_stop);
+    nxrt::soak_start();
+    std::atexit(nxrt::soak_stop);
     nxrt::ft::mark("android.graphics.begin");
     std::string error;
     nxrt::gfx::DeviceDesc description;
@@ -85,6 +93,16 @@ int main() {
         if (!nxrt::android_gfx::detach_window(&error)) return 1;
     }
     nxrt::ft::mark("android.graphics.pass");
+    if (nxrt::diag_frame_count() != 4) {
+        std::fputs("FAIL: production frame notifications did not count the four verified presents\n", stderr);
+        return 1;
+    }
+    if (nxrt::diag_thread_dump().find("frame times") == std::string::npos) {
+        std::fputs("FAIL: registered production frame-time report is missing from diagnostics\n", stderr);
+        return 1;
+    }
+    if (std::getenv("NXRT_DIAG_SOAK_CSV"))
+        std::this_thread::sleep_for(std::chrono::milliseconds(550));
     std::puts("PASS: real production NVN masked-clear/presentation, software WSI, readback and surface recreation; guest NVN NOT installed");
     return 0;
 }

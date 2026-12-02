@@ -5,9 +5,11 @@ This target ports the existing runtime `gfx::Device`, `gfx::Renderer`,
 It performs actual production NVN utility rendering, swapchain presentation
 and complete pixel readback, not a separate Vulkan triangle.
 
-**This is not yet a complete NVN backend or game graphics boot.** The guest NVN
-entrypoints, command replay and game shader-cache reader are not linked.
-Neither a live swapchain nor this proof may enable the GSV/graphics-boot bypass.
+The default app links only that presentation slice. The `--guest-nvn` variant
+additionally links the existing production NVN entrypoints, command replay,
+texture/pool management, pipelines and POSIX shader-cache reader.
+**Neither variant establishes game graphics boot.**
+Neither a live swapchain nor these proofs may enable the GSV/graphics-boot bypass.
 No game data, translated game shaders, firmware or keys are used or packaged.
 
 ## Build
@@ -36,9 +38,36 @@ orientations. Its status distinguishes successful GPU presentation from
 **Guest NVN readiness: false**. Home/resume and the surface-recreation button
 exercise actual Activity/SurfaceView teardown and reconstruction.
 
+For the full production backend build:
+
+```sh
+python android/graphics/build_apk.py \
+  --sdk /path/to/Android/Sdk \
+  --ndk /path/to/Android/Sdk/ndk/28.1.13356709 \
+  --abi arm64-v8a --guest-nvn
+```
+
+Its separate output is
+`android/build/graphics-guest-apk-arm64-v8a/pokopia-graphics-guest-arm64-v8a-debug.apk`.
+It uses the same asset-free package. It exercises real NVN bootstrap/typed
+AArch64 ABI entrypoints, repeated CPU-to-GPU buffer copies, GPU buffer clears
+and CPU writeback, acquire/release event atomics, command replay, a full-screen
+clear, actual swapchain presentation and exact full-image readback.
+Only internal renderer utility SPIR-V is used. It configures its own private
+asset-free shader/pipeline-cache directory; no game-cache search is needed.
+The fixed-height status panel avoids status/surface resize feedback.
+
 ## Native integration contract
 
 Link `nxrt_android_graphics`; include `platform_window.h` and `nxrt/gfx.h`.
+Its standalone build includes the Android core only if that target does not
+already exist. `frame_events.cpp` owns the temporary POSIX frame tick/count/
+listener provider; eventual full-core integration must link exactly one
+provider. Frame ticks are heartbeats, not proof of successful presentation.
+The same graphics adapter records progress heartbeats and real shader backlog,
+stores real diagnostic report callbacks and produces
+an on-demand registered-thread metadata/report dump; native stack capture and
+the Windows freeze watchdog are not implemented or advertised.
 On a render/control worker:
 
 1. Call `nxrt::android_gfx::attach_window(live_window, &error)`. It acquires its
@@ -47,6 +76,16 @@ On a render/control worker:
    `gfx::Renderer`. Require `swapchain_ready()` and check real present results.
 3. Before replacing/detaching the window, destroy Renderer, then Device,
    then call `detach_window`. Detachment with live Vulkan surfaces is rejected.
+
+   For the production frontend/replay, link `nxrt_android_nvn`, then call
+   `nvn::install_backend(BackendDesc{...})` with the live Device and Renderer.
+   `nvn::backend_can_present()` additionally requires the actual swapchain and
+   initialized production present pass. Call it only while owning backend
+   lifetime and honoring the surface generation; it is not game readiness.
+   Before destroying Renderer/Device, quiesce guest GPU callers, finish their
+   queue, finalize guest-owned NVN resources, then call `nvn::shutdown_backend()`.
+   Do not link a competing write-watch or texture-codec provider: this target owns
+   the explicitly unavailable/native-only adapters.
 
 Surface/lifecycle callbacks in the example JNI controller only publish
 retained references and generations; they do not wait for GPU work.
@@ -69,11 +108,22 @@ into this target; forced HDR fails explicitly. PNG helpers are explicitly
 unavailable, but raw pixel readback works. POSIX frame pacing and real frame
 tracing replace their Windows-only counterparts; Windows stall-stack
 sampling is explicitly unavailable.
+The POSIX soak/hitch monitor records actual frame times and registered gauges.
+Unavailable Windows process/handle/GUI counters are omitted, not synthesized.
 
-These are not full game requirements. The remaining production NVN path
-includes Windows shader-pack file I/O, write-watch/memory tracking and the
-Windows ASTC-to-BC7 codec dependency. Native ASTC can avoid that transcode on
-a capable GPU, but unsupported formats must not silently succeed.
+These are not full game requirements. The shader-pack reader/writer now uses
+real POSIX descriptors, concurrent `pread`, `fsync`, atomic replacement and
+zstd on Android. There is no implicit Android shader-cache directory: callers
+must set `[nvn] shader_cache` / `NXRT_NVN_SHADER_CACHE`.
+Windows guard-page write-watch is explicitly unavailable. Existing untracked
+shadow pools copy on every use and write GPU changes back to guest memory;
+the full probe checks repeated CPU modifications and real GPU writeback.
+The shadow completion worker restarts after backend teardown/reconstruction.
+Unsafe asynchronous texture preparation and texture-edit fault probing remain
+unavailable; synchronous preparation is retained.
+The Windows CPU ASTC decoder/BC7 encoder is not ported. Its adapter rejects
+transcoding explicitly; existing native ASTC and BC passthrough remain available
+only when the device/format supports them.
 Game shader translation is an existing offline pipeline; this proof uses
 only the renderer's committed internal utility SPIR-V, not a game shader cache.
 Shader int64, geometry, fragment interlock, BC/ASTC and external-host-memory
@@ -99,3 +149,23 @@ surface ownership and teardown/recreation, plus injected submission failure
 and surface loss. Enable the available Khronos validation layer through
 `VK_LAYER_PATH`. `NXRT_PROF_TRACE=/path/to/frame-trace.txt` records the real
 production frame trace. No desktop display or hardware GPU is required.
+
+The actual NVN replay check additionally requires an explicitly isolated
+asset-free cache directory:
+
+```sh
+cmake --build android/build/graphics-host --target pokopia_guest_nvn_probe -j 2
+mkdir -p android/build/graphics-host/empty-shader-cache
+cd android/build/graphics-host
+VK_DRIVER_FILES=/explicit/path/to/software/lvp_icd.json \
+NXRT_NVN_SHADER_CACHE="$PWD/empty-shader-cache" NXRT_NVN_POOL_IMPORT=off \
+  ./pokopia_guest_nvn_probe
+```
+
+It repeats full backend initialization/teardown twice, with validation.
+It reuses the upstream NVN application fixture; asynchronous capture pointers
+remain alive until queue completion, and fixture-owned command handles,
+command buffers, windows, textures, pools and synchronization objects are
+finalized before graphics teardown. It never calls its game-corpus helpers.
+NVN2-specific guest ABI coverage, actual game shaders, phone/Adreno behavior,
+private-app integration and first game frame remain unverified.

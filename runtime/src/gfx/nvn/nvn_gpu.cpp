@@ -131,7 +131,8 @@ uint64_t read_completed() {
 // as the GPU is done, not only when somebody asks for the serial.
 std::thread g_shadow_thread;
 std::atomic<bool> g_shadow_stop{false};
-std::once_flag g_shadow_once;
+std::mutex g_shadow_lifecycle_mu;
+bool g_shadow_allowed = false;
 
 void shadow_wait_loop() {
     log_set_thread_name("nvn-shadow");
@@ -381,7 +382,10 @@ VkDevice vkdev() { return g->dev->device(); }
 Counters& counters() { return g->ctr; }
 Counters* counters_if() { return g ? &g->ctr : nullptr; }
 void shadow_waiter_start() {
-    std::call_once(g_shadow_once, [] { g_shadow_thread = std::thread(shadow_wait_loop); });
+    std::lock_guard lock(g_shadow_lifecycle_mu);
+    if (!g_shadow_allowed || g_shadow_thread.joinable()) return;
+    g_shadow_stop.store(false);
+    g_shadow_thread = std::thread(shadow_wait_loop);
 }
 
 uint64_t completed_serial() { return g ? g->completed.load() : 0; }
@@ -942,6 +946,10 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
     static const bool report_registered = (diag_add_report(gpu_report), true);   // the freeze dump shows the GPU state
     (void)report_registered;
     register_counter_gauges();
+    {
+        std::lock_guard lock(g_shadow_lifecycle_mu);
+        g_shadow_allowed = true;
+    }
     gp->th = std::thread(render_loop);
     // wait for the thread id to be published
     for (int i = 0; i < 1000 && gp->tid == std::thread::id(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -986,9 +994,11 @@ void register_counter_gauges() {
 void tear_down() {
     std::lock_guard<std::mutex> lk(g_install_mu);
     if (!g) return;
-    if (g_shadow_thread.joinable()) {
+    {
+        std::lock_guard lock(g_shadow_lifecycle_mu);
+        g_shadow_allowed = false;
         g_shadow_stop.store(true);
-        g_shadow_thread.join();
+        if (g_shadow_thread.joinable()) g_shadow_thread.join();
     }
     for (const char* n : kCounterGauges) nxrt::gauge_unregister(n);
     Gpu* gp = g;
@@ -1076,6 +1086,10 @@ bool prepare_shaders(const ShaderPrepareOptions& o, ShaderPrepareResult* r) {
     return be::gpu::gpl_prepare(o, &out);
 }
 bool backend_installed() { return be::gpu::active(); }
+bool backend_can_present() {
+    auto* renderer = be::gpu::renderer();
+    return renderer && renderer->swapchain_ready() && be::gpu::present_pass();
+}
 void backend_flush_caches() {
     if (be::gpu::active()) be::gpu::flush_caches();
 }

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.25)
 project(pokopia_android_graphics LANGUAGES C CXX)
+option(NXRT_ANDROID_GUEST_PROBE "Link the complete production NVN backend into the asset-free app" OFF)
 
 if(WIN32)
   message(FATAL_ERROR "Use the normal runtime graphics build on Windows")
@@ -13,14 +14,18 @@ set(NXRT_DEPS_DIR "${CMAKE_BINARY_DIR}/downloads" CACHE PATH "Isolated pinned gr
 set(NXRT_GFX_WITH_SDL OFF CACHE BOOL "" FORCE)
 set(NXRT_GFX_WITH_IMGUI OFF CACHE BOOL "" FORCE)
 include("${runtime}/cmake/gfx_deps.cmake")
-add_subdirectory(../core core)
+if(NOT TARGET nxrt_android_core)
+  add_subdirectory(../core core)
+endif()
 
 # Production device, swapchain, NVN presentation and masked-clear implementations.
 # This is not yet the complete NVN guest entrypoint/command replay target.
 add_library(nxrt_android_graphics STATIC
   platform_window.cpp
+  frame_events.cpp
   slice.cpp
   "${runtime}/src/diag/ftrace.cpp"
+  "${runtime}/src/diag/gauge.cpp"
   "${runtime}/src/gfx/vk_device.cpp"
   "${runtime}/src/gfx/vk_renderer.cpp"
   "${runtime}/src/gfx/vma_impl.cpp"
@@ -36,10 +41,38 @@ target_compile_definitions(nxrt_android_graphics PRIVATE NXRT_GFX_NO_PNG
   VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
 target_link_libraries(nxrt_android_graphics PUBLIC nxrt_android_core nxrt_volk nxrt_vma)
 target_compile_options(nxrt_android_graphics PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+
+file(GLOB nvn_sources CONFIGURE_DEPENDS "${runtime}/src/gfx/nvn/*.cpp")
+list(FILTER nvn_sources EXCLUDE REGEX "nvn_(gpu_stub|mask_clear|present_pass)[.]cpp$")
+add_library(nxrt_android_nvn STATIC EXCLUDE_FROM_ALL ${nvn_sources}
+  write_watch_unavailable.cpp codec_native_only.cpp
+  "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/src/tegra_tiling.cpp"
+  "${runtime}/src/gfx/gfx_tuning.cpp"
+  "${runtime}/src/gfx/extras/output_pass.cpp"
+  "${runtime}/src/gfx/extras/temporal.cpp"
+  "${runtime}/src/gfx/extras/hdr_nvn.cpp"
+  "${runtime}/src/gfx/extras/hdr_tonemap_patch.cpp"
+  "${runtime}/src/gfx/extras/fsr1_consts.cpp"
+  "${runtime}/src/gfx/extras/fsr1_spatial.cpp"
+  "${runtime}/src/gfx/extras/nis_spatial.cpp")
+target_include_directories(nxrt_android_nvn PUBLIC "${runtime}/src/gfx/nvn/third_party"
+  PRIVATE "${runtime}/src/gfx" "${runtime}/src/gfx/nvn"
+  "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/include"
+  "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
+target_link_libraries(nxrt_android_nvn PUBLIC nxrt_android_graphics nxrt_zstd)
+target_compile_options(nxrt_android_nvn PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(ANDROID)
   target_link_libraries(nxrt_android_graphics PUBLIC android log)
   add_library(pokopia_graphics SHARED jni.cpp)
-  target_link_libraries(pokopia_graphics PRIVATE nxrt_android_graphics)
+  if(NXRT_ANDROID_GUEST_PROBE)
+    target_sources(pokopia_graphics PRIVATE guest_scene.cpp)
+    target_include_directories(pokopia_graphics PRIVATE
+      "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn")
+    target_compile_definitions(pokopia_graphics PRIVATE NXRT_ANDROID_GUEST_PROBE=1)
+    target_link_libraries(pokopia_graphics PRIVATE nxrt_android_nvn)
+  else()
+    target_link_libraries(pokopia_graphics PRIVATE nxrt_android_graphics)
+  endif()
   target_link_options(pokopia_graphics PRIVATE "-Wl,--no-undefined" "-Wl,-z,max-page-size=16384")
 else()
   add_executable(pokopia_graphics_probe probe.cpp)
@@ -47,4 +80,9 @@ else()
   enable_testing()
   add_test(NAME android_production_nvn_graphics COMMAND pokopia_graphics_probe)
   set_tests_properties(android_production_nvn_graphics PROPERTIES TIMEOUT 30)
+  add_executable(pokopia_guest_nvn_probe EXCLUDE_FROM_ALL guest_probe.cpp guest_scene.cpp)
+  target_include_directories(pokopia_guest_nvn_probe PRIVATE
+    "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn"
+    "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
+  target_link_libraries(pokopia_guest_nvn_probe PRIVATE nxrt_android_nvn)
 endif()

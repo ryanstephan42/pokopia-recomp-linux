@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "guest_scene.h"
+#include "nvn_app.h"
+
+#include <array>
+#include <cmath>
+#include <cstring>
+
+namespace nxrt::android_gfx {
+
+bool check_guest_nvn(nvnapp::App& app, std::string* error) {
+    auto fail = [&](const char* reason) {
+        NXLOG_E("android.nvn", "%s", reason);
+        if (error) *error = reason;
+        return false;
+    };
+    auto command = app.make_cmdbuf();
+    if (!command) return fail("NVN command-buffer initialization failed");
+    auto* cb = command->obj.get();
+    auto& api = app.api;
+    std::array<uint32_t, 16> pattern{};
+    const auto source = app.make_buffer(sizeof(pattern));
+    const auto destination = app.make_buffer(sizeof(pattern));
+    const auto cleared = app.make_buffer(sizeof(pattern));
+    for (uint32_t iteration = 1; iteration <= 2; ++iteration) {
+        for (size_t word = 0; word < pattern.size(); ++word) pattern[word] = iteration * 0x11220000u + word;
+        std::memcpy(source.ptr, pattern.data(), sizeof(pattern));
+        std::memset(destination.ptr, 0, sizeof(pattern));
+        std::memset(cleared.ptr, 0, sizeof(pattern));
+        api.nvnCommandBufferBeginRecording(cb);
+        api.nvnCommandBufferCopyBufferToBuffer(cb, source.address, destination.address, sizeof(pattern), 0);
+        api.nvnCommandBufferClearBuffer(cb, cleared.address, sizeof(pattern), iteration);
+        if (!app.end_and_submit(*command)) return fail("NVN buffer-command recording failed");
+        app.finish();
+        if (std::memcmp(destination.ptr, pattern.data(), sizeof(pattern)) != 0)
+            return fail("NVN CPU-to-GPU-to-CPU buffer copy lost data or reused a stale shadow");
+        for (size_t word = 0; word < pattern.size(); ++word) {
+            uint32_t value;
+            std::memcpy(&value, cleared.ptr + word * sizeof(value), sizeof(value));
+            if (value != iteration) return fail("NVN GPU buffer clear did not write back to guest memory");
+        }
+    }
+    const size_t event_offset = app.pool_main->take(64, 64);
+    NVNeventBuilder builder;
+    api.nvnEventBuilderSetDefaults(&builder);
+    api.nvnEventBuilderSetStorage(&builder, app.pool_main->obj.get(), static_cast<int64_t>(event_offset));
+    NVNevent event{};
+    if (!api.nvnEventInitialize(&event, &builder)) return fail("NVN event initialization failed");
+    api.nvnEventSignal(&event, NVN_EVENT_SIGNAL_MODE_WRITE, UINT32_MAX);
+    api.nvnEventSignal(&event, NVN_EVENT_SIGNAL_MODE_ADD, 2);
+    const auto event_value = api.nvnEventGetValue(&event);
+    api.nvnEventFinalize(&event);
+    if (event_value != 1) return fail("NVN acquire/release event atomics lost 32-bit wraparound");
+    const int index = app.acquire();
+    if (index < 0 || static_cast<size_t>(index) >= app.window_textures.size()) return fail("NVN texture acquisition failed");
+    NVNtexture* targets[] = {app.window_textures[index]->obj.get()};
+    api.nvnCommandBufferBeginRecording(cb);
+    api.nvnCommandBufferSetRenderTargets(cb, 1, targets, nullptr, nullptr, nullptr);
+    api.nvnCommandBufferSetViewport(cb, 0, 0, app.width, app.height);
+    api.nvnCommandBufferSetScissor(cb, 0, 0, app.width, app.height);
+    const float color[4] = {1, 0, 0.25f, 1};
+    api.nvnCommandBufferClearColor(cb, 0, color, NVN_CLEAR_COLOR_MASK_RGBA);
+    if (!app.end_and_submit(*command)) return fail("NVN command recording/submission failed");
+    std::vector<uint8_t> pixels;
+    if (!app.present_and_capture(index, &pixels) || pixels.size() != size_t{app.width} * app.height * 4)
+        return fail("NVN presentation did not yield complete readback");
+    for (size_t offset = 0; offset < pixels.size(); offset += 4)
+        if (pixels[offset] != 255 || pixels[offset + 1] != 0 || std::abs(int{pixels[offset + 2]} - 64) > 1 || pixels[offset + 3] != 255)
+            return fail("NVN command replay produced incorrect pixels");
+    app.finish();
+    const auto stats = nvn::backend_stats();
+    const auto presentation = app.rend->stats();
+    if (!stats.submits || !stats.clears || !stats.presents || !presentation.presents_succeeded ||
+        !nvn::backend_can_present() || presentation.last_result != VK_SUCCESS)
+        return fail("NVN counters do not establish an actual replayed and presented frame");
+    if (nvn::abi::mismatches() || app.validation().errors) return fail("NVN ABI mismatch or Vulkan validation error");
+    if (stats.unsupported_ops || stats.missing_handles || stats.unresolved_addresses)
+        return fail("NVN replay encountered unsupported operations, missing handles or unresolved GPU addresses");
+    NXLOG_I("android.nvn", "GUEST_NVN_CLEAR_PASS %ux%u pixels=%zu wrong=0 submits=%llu clears=%llu actual_presents=%llu; repeated_buffer_copy/clear_writeback/event_atomics=PASS",
+            app.width, app.height, pixels.size() / 4, static_cast<unsigned long long>(stats.submits),
+            static_cast<unsigned long long>(stats.clears), static_cast<unsigned long long>(presentation.presents_succeeded));
+    return true;
+}
+}  // namespace nxrt::android_gfx

@@ -7,6 +7,7 @@
 
 #include "nvn_mask_clear.h"
 #include "nvn_present_pass.h"
+#include "nxrt/diag.h"
 #include "nxrt/log.h"
 
 namespace nxrt::android_gfx {
@@ -119,6 +120,7 @@ bool check_nvn_presentation(gfx::Device& device, gfx::Renderer& renderer, std::s
             }
         }
         if (wrong) return fail("NVN mask/scissor/presentation pixel mismatch: " + std::to_string(wrong));
+        diag_frame_tick();
         NXLOG_I("android.gfx", "NVN_PRESENT_PASS %ux%u flip=%d pixels=%zu wrong=0", width, height, flip,
                 pixels.size() / 4);
     }

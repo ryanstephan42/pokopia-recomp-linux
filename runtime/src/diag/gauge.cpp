@@ -2,9 +2,11 @@
 // Gauges and the soak sampler (declared in nxrt/gauge.h).
 #include "nxrt/gauge.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -25,16 +27,25 @@ namespace {
 // ---- frame times of the window -------------------------------------------------------------------------------------------
 constexpr size_t kRing = 1 << 16;           // frames kept between two samples (enough for 6,500 fps at a 10 s window)
 std::atomic<uint64_t> g_ring_n{0};
-std::atomic<uint64_t> g_ring[kRing];        // QueryPerformanceCounter ticks of each presented frame
+std::atomic<uint64_t> g_ring[kRing];        // monotonic clock ticks of each presented frame
 
 uint64_t qpc() {
+#ifdef _WIN32
     LARGE_INTEGER v;
     QueryPerformanceCounter(&v);
     return (uint64_t)v.QuadPart;
+#else
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
 }
 double qpc_freq() {
+#ifdef _WIN32
     static double f = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return (double)v.QuadPart; }();
     return f;
+#else
+    return 1000000000.0;
+#endif
 }
 
 // ---- hitch log -------------------------------------------------------------------------------------------------------------
@@ -263,6 +274,7 @@ Sampler& smp() {
     return *s;
 }
 
+#ifdef _WIN32
 uint32_t thread_count() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
@@ -274,6 +286,7 @@ uint32_t thread_count() {
     CloseHandle(snap);
     return n;
 }
+#endif
 
 void run(double interval_s, double t0) {
     Sampler& s = smp();
@@ -302,6 +315,8 @@ void run(double interval_s, double t0) {
             p99 = dt[std::min(dt.size() - 1, (size_t)(dt.size() * 0.99))];
             mx = dt.back();
         }
+        char buf[640];
+#ifdef _WIN32
         PROCESS_MEMORY_COUNTERS_EX pm{};
         pm.cb = sizeof pm;
         GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
@@ -310,7 +325,6 @@ void run(double interval_s, double t0) {
         FILETIME c, e, k, u;
         GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
         const double cpu_ms = (((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 10000.0;
-        char buf[640];
         snprintf(buf, sizeof buf,
                  "{\"t\":%.1f,\"frame\":%llu,\"win_frames\":%llu,\"ft_p50\":%.3f,\"ft_p99\":%.3f,\"ft_max\":%.2f,\"ws\":%llu,\"private\":%llu,\"peak_ws\":%llu,"
                  "\"pagefile\":%llu,\"handles\":%lu,\"threads\":%u,\"gdi\":%lu,\"user\":%lu,\"cpu_ms\":%.0f",
@@ -318,6 +332,11 @@ void run(double interval_s, double t0) {
                  (unsigned long long)pm.PrivateUsage, (unsigned long long)pm.PeakWorkingSetSize, (unsigned long long)pm.PagefileUsage, (unsigned long)handles,
                  thread_count(), (unsigned long)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), (unsigned long)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS),
                  cpu_ms);
+#else
+        snprintf(buf, sizeof buf,
+                 "{\"t\":%.1f,\"frame\":%llu,\"win_frames\":%llu,\"ft_p50\":%.3f,\"ft_p99\":%.3f,\"ft_max\":%.2f",
+                 now - t0, (unsigned long long)n, (unsigned long long)window_frames, p50, p99, mx);
+#endif
         std::string line = buf;
         for (auto& kv : gauge_read_all()) {
             snprintf(buf, sizeof buf, ",\"%s\":%lld", kv.first.c_str(), (long long)kv.second);
@@ -474,6 +493,9 @@ void soak_start() {
         return;
     }
     const double iv = std::max(0.5, config_get_double("diag", "soak_interval_s", 10.0));
+#ifndef _WIN32
+    NXLOG_W("diag", "soak: Windows process-memory, handle, thread-count, GUI and process-CPU figures are unavailable; recording real frame times and gauges only");
+#endif
     s.stop = false;
     const double t0 = (double)qpc() / qpc_freq();
     s.th = std::thread(run, iv, t0);

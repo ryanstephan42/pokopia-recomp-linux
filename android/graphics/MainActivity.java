@@ -12,12 +12,14 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.File;
 
 public final class MainActivity extends Activity implements SurfaceHolder.Callback {
     static { System.loadLibrary("pokopia_graphics"); }
     private static native void publishSurface(Surface surface);
     private static native void publishActive(boolean active);
     private static native String pollStatus();
+    private static native void configureStorage(String directory);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout layout;
@@ -41,10 +43,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        File storage = new File(getFilesDir(), "asset-free-graphics");
+        if (!storage.isDirectory() && !storage.mkdirs())
+            throw new IllegalStateException("Cannot create isolated graphics proof storage");
+        configureStorage(storage.getAbsolutePath());
         layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         output = new TextView(this);
         output.setTextSize(15);
+        // Status updates must not resize the SurfaceView and trigger another GPU rebuild.
+        output.setLines(14);
         output.setPadding(16, 16, 16, 16);
         layout.addView(output);
         Button recreate = new Button(this);

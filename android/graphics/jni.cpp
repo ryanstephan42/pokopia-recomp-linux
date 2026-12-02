@@ -11,6 +11,11 @@
 
 #include "platform_window.h"
 #include "slice.h"
+#include "nxrt/config.h"
+#ifdef NXRT_ANDROID_GUEST_PROBE
+#include "guest_scene.h"
+#include "nvn_app.h"
+#endif
 
 namespace {
 constexpr const char* tag = "PokopiaGraphics";
@@ -63,8 +68,14 @@ private:
     }
 
     void run() {
+#ifdef NXRT_ANDROID_GUEST_PROBE
+        std::unique_ptr<nvnapp::App> guest;
+        nxrt::gfx::Device* device = nullptr;
+        nxrt::gfx::Renderer* renderer = nullptr;
+#else
         std::unique_ptr<nxrt::gfx::Device> device;
         std::unique_ptr<nxrt::gfx::Renderer> renderer;
+#endif
         uint64_t handled = 0;
         for (;;) {
             ANativeWindow* window = nullptr;
@@ -79,8 +90,14 @@ private:
                 window = requested_;
                 if (window) ANativeWindow_acquire(window);
             }
+#ifdef NXRT_ANDROID_GUEST_PROBE
+            guest.reset();
+            device = nullptr;
+            renderer = nullptr;
+#else
             renderer.reset();
             device.reset();
+#endif
             std::string error;
             if (!nxrt::android_gfx::detach_window(&error)) {
                 if (window) ANativeWindow_release(window);
@@ -92,12 +109,31 @@ private:
                 publish(generation, "PAUSED: no active drawable surface\nGuest NVN readiness: false");
                 continue;
             }
+            const int width = ANativeWindow_getWidth(window), height = ANativeWindow_getHeight(window);
             const bool attached = nxrt::android_gfx::attach_window(window, &error);
             ANativeWindow_release(window);
             if (!attached) {
                 publish(generation, "FAIL: native window: " + error, true);
                 continue;
             }
+#ifdef NXRT_ANDROID_GUEST_PROBE
+            guest = std::make_unique<nvnapp::App>();
+            nvnapp::App::Opts options;
+            options.width = static_cast<uint32_t>(width);
+            options.height = static_cast<uint32_t>(height);
+            options.headless = false;
+            options.validation = false;
+            if (!guest->init(options)) {
+                publish(generation, "FAIL: production guest NVN initialization: " + guest->error, true);
+                continue;
+            }
+            device = guest->dev.get();
+            renderer = guest->rend.get();
+            if (!nxrt::android_gfx::check_guest_nvn(*guest, &error)) {
+                publish(generation, "FAIL: production guest NVN replay: " + error, true);
+                continue;
+            }
+#else
             nxrt::gfx::DeviceDesc description;
             description.app_name = "Pokopia NVN asset-free graphics slice";
             description.headless = 0;
@@ -118,23 +154,43 @@ private:
                 publish(generation, "FAIL: production NVN presentation slice: " + error, true);
                 continue;
             }
+#endif
             const auto& features = device->features();
             std::ostringstream report;
-            report << "PASS: ANDROID_NVN_PRESENT_SLICE generation=" << generation
+            report <<
+#ifdef NXRT_ANDROID_GUEST_PROBE
+                   "PASS: ANDROID_GUEST_NVN_REPLAY generation="
+#else
+                   "PASS: ANDROID_NVN_PRESENT_SLICE generation="
+#endif
+                   << generation
                    << "\nGPU: " << device->gpu().name
                    << "\nSwapchain: " << renderer->extent().width << 'x' << renderer->extent().height
                    << " successful_presents=" << renderer->stats().presents_succeeded
+#ifdef NXRT_ANDROID_GUEST_PROBE
+                   << "\nActual NVN entrypoints/replay/clear/readback: exact"
+                   << "\nRepeated GPU buffer copy/clear/writeback and event atomics: exact"
+#else
                    << "\nProduction NVN masked clear, scissor, flip and readback: exact"
+#endif
                    << "\nASTC=" << features.astc_ldr << " BC=" << features.bc
                    << " int64=" << features.shader_int64 << " geometry=" << features.geometry_shader
                    << "\ninterlock=" << features.fragment_shader_interlock
                    << " external_host_memory=" << features.external_memory_host
+#ifdef NXRT_ANDROID_GUEST_PROBE
+                   << "\nGame shaders/NVN2/game graphics boot: unverified"
+#else
                    << "\nGuest NVN entrypoints/replay/game shader cache: not linked"
+#endif
                    << "\nGuest NVN readiness: false";
             publish(generation, report.str());
         }
+#ifdef NXRT_ANDROID_GUEST_PROBE
+        guest.reset();
+#else
         renderer.reset();
         device.reset();
+#endif
         std::string error;
         nxrt::android_gfx::detach_window(&error);
     }
@@ -153,6 +209,17 @@ Controller& controller() {
     return instance;
 }
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_pokopia_graphics_MainActivity_configureStorage(JNIEnv* env, jclass, jstring directory) {
+    const char* text = env->GetStringUTFChars(directory, nullptr);
+    if (!text) return;  // JVM has raised an allocation exception.
+    const std::string path(text);
+    env->ReleaseStringUTFChars(directory, text);
+    nxrt::config_set("nvn", "shader_cache", path.c_str());
+    nxrt::config_set("nvn", "pipeline_cache", (path + "/synthetic-pipelines.bin").c_str());
+    nxrt::config_set("nvn", "pool_import", "off");
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_pokopia_graphics_MainActivity_publishSurface(JNIEnv* env, jclass, jobject surface) {
