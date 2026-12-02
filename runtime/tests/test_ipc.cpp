@@ -24,6 +24,8 @@
 #include "nxrt/hipc.h"
 #include "nxrt/ipc.h"
 #include "nxrt/kernel.h"
+#include "nxrt/nxmodule.h"
+#include "nxrt/abi.h"
 #include "nxrt/memory.h"
 #include "nxrt/log.h"
 #include "nxrt/services.h"
@@ -31,6 +33,10 @@
 #include "nxrt/svc.h"
 
 NXTEST_GROUP(ipc)
+
+#ifndef _WIN32
+namespace nxrt::services { void am_reset(); }
+#endif
 
 namespace {
 
@@ -735,6 +741,79 @@ NXTEST(posix_applet_does_not_hand_out_a_dummy_graphics_supervisor) {
     CHECK_EQ(result_of(reply), nxrt::kernel::kNotImplemented);
     CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
     CHECK_EQ(nxrt::kernel::handle_count(), handles);
+}
+
+NXTEST(posix_restart_message_subscription_controls_actual_resume_notifications) {
+    fresh();
+    nxrt::nxmodules_clear();
+    struct Cleanup {
+        ~Cleanup() {
+            nxrt::services::am_reset();
+            nxrt::nxmodules_clear();
+        }
+    } cleanup;
+    NxModule module{};
+    module.name = "resume-notification-fixture";
+    module.base = 0x100000;
+    module.text_end = module.base + 4;
+    REQUIRE(nxrt::nxmodule_register(nullptr, &module, nxrt::kAbiVersion, 1).ok());
+    nxrt::services::register_am();
+    const auto factory = get_service(connect("sm:"), "appletOE");
+    Buf wire;
+    auto invoke = [&](uint32_t handle, uint32_t command, const std::vector<uint8_t>& payload = {}) {
+        CHECK_EQ(send_msg(wire, handle, cmif(command, payload)), 0u);
+        return reply_of(wire);
+    };
+    auto reply = invoke(factory, 0);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto proxy = reply.msg.move[0];
+    reply = invoke(proxy, 1);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto controller = reply.msg.move[0];
+    reply = invoke(proxy, 0);
+    REQUIRE(reply.msg.move.size() == 1);
+    const auto getter = reply.msg.move[0];
+    auto messages = [&] {
+        std::vector<uint32_t> values;
+        for (unsigned n = 0; n < 16; ++n) {
+            const auto response = invoke(getter, 1);
+            const auto result = result_of(response);
+            if (result == 0x680) return values;
+            CHECK_EQ(result, 0u);
+            if (result != 0) return values;
+            values.push_back(at32(response.msg.raw, 16));
+        }
+        CHECK_MSG(false, "applet message queue did not drain");
+        return values;
+    };
+    auto resume = [&] {
+        nxrt::services::amctl::set_host_state(false, false, false);
+        nxrt::services::amctl::set_host_state(true, true, true);
+    };
+    nxrt::services::amctl::set_host_state(true, true, true);
+    CHECK_EQ(result_of(invoke(controller, 13, pack(uint8_t{0}, uint8_t{0}, uint8_t{1}))), 0u);
+    messages();
+    resume();
+    CHECK(messages() == std::vector<uint32_t>({15, 15}));
+    CHECK_EQ(result_of(invoke(controller, 14, pack(uint8_t{1}))), 0u);
+    CHECK(messages().empty());
+    resume();
+    CHECK(messages() == std::vector<uint32_t>({15, 15, 16}));
+    nxrt::services::amctl::set_host_state(true, true, true);
+    CHECK(messages().empty());
+    CHECK_EQ(result_of(invoke(controller, 14, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+    resume();
+    CHECK(messages() == std::vector<uint32_t>({15, 15, 16}));
+    CHECK_EQ(result_of(invoke(controller, 14, pack(uint8_t{0}))), 0u);
+    resume();
+    CHECK(messages() == std::vector<uint32_t>({15, 15}));
+    CHECK_EQ(result_of(invoke(controller, 14, pack(uint8_t{1}))), 0u);
+    nxrt::services::am_reset();
+    nxrt::services::amctl::set_host_state(true, true, true);
+    CHECK_EQ(result_of(invoke(controller, 13, pack(uint8_t{0}, uint8_t{0}, uint8_t{1}))), 0u);
+    messages();
+    resume();
+    CHECK(messages() == std::vector<uint32_t>({15, 15}));
 }
 #endif
 

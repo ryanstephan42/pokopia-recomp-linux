@@ -38,6 +38,11 @@ It is a configured result, not an immediate exit request or evidence of failure.
 Unset and ResultSuccess are distinct; closing the IPC session does not erase it.
 This does not implement process exit or publish/upload diagnostics.
 
+POSIX `SetRestartMessageEnabled` controls the real resume notification
+subscription, not process relaunch. Only an enabled subscription queues
+`AppletMessage_Resume` (16) when cooperative suspension ends; disabling it
+does not prevent the actual resume, and a fresh process resets the flag.
+
 `GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
 NVN renderer does not implement the console GraphicsSupervisor protocol.
 A host-SDK adapter must preserve allocator callbacks and establish its actual

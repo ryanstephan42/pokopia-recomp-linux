@@ -42,7 +42,7 @@ using ServicePtr = std::shared_ptr<Service>;
 // nn::am::AppletMessage values the queue carries (Ryujinx AppletAE/AllSystemAppletProxiesService/.../AppletMessage.cs).
 constexpr uint32_t kMsgFocusStateChanged = 15;
 #ifndef _WIN32
-constexpr uint32_t kMsgResume = 6;
+constexpr uint32_t kMsgResume = 16;
 #endif
 constexpr uint32_t kMsgOperationModeChanged = 30;
 constexpr uint32_t kMsgPerformanceModeChanged = 31;
@@ -98,6 +98,7 @@ struct AmState {
     bool suspending = false;
     uint64_t tick_base_ns = 0;
     std::optional<uint32_t> terminate_result;
+    bool restart_message_enabled = false;
 #endif
     bool operation_notify = false;                     // SetOperationModeChangedNotification
     bool performance_notify = false;                   // SetPerformanceModeChangedNotification
@@ -152,7 +153,7 @@ void update_suspend_locked() {
         ((s.suspend_home_sleep && (!s.host_resumed || !s.surface_available)) ||
          (s.always_suspend && s.focus != kFocusInFocus));
     if (s.suspending && !wanted) {
-        queue_message(kMsgResume);
+        if (s.restart_message_enabled) queue_message(kMsgResume);
         s.tick_event.signal();
     }
     s.suspending = wanted;
@@ -538,7 +539,16 @@ ServicePtr make_self_controller() {
             return amctl::set_focus_handling_mode(req.arg<uint8_t>(0), req.arg<uint8_t>(1), req.arg<uint8_t>(2));
         });
 #endif
+#ifdef _WIN32
         s.add_cmd(14, "SetRestartMessageEnabled", ignored("SetRestartMessageEnabled"));
+#else
+        s.add_cmd(14, "SetRestartMessageEnabled", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+            std::lock_guard lock(mu());
+            st().restart_message_enabled = req.arg<uint8_t>(0) != 0;
+            return 0;
+        });
+#endif
 #ifdef _WIN32
         s.add_cmd(16, "SetOutOfFocusSuspendingEnabled", ignored("SetOutOfFocusSuspendingEnabled"));
 #else
