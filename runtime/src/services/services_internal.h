@@ -30,6 +30,7 @@ void register_time();        void time_reset();        // time.cpp        time:u
 void register_power();       void power_reset();       // power.cpp       apm, apm:p, apm:am, psm
 void register_logfault();    void logfault_reset();    // logfault.cpp    lm, fatal:u, fatal:p, err:u
 void register_am();          void am_reset();          // am.cpp          appletOE (appletAE)
+void aoc_reset();
 void register_acc();         void acc_reset();         // acc.cpp         acc:u0, acc:u1
 void register_hid();         void hid_reset();         // hid.cpp         hid
 void register_pl();          void pl_reset();          // pl.cpp          pl:u (pl:s)

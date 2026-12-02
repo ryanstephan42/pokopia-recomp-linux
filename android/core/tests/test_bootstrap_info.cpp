@@ -48,6 +48,36 @@ NXTEST(generic_timer_registers_follow_console_frequency) {
 
 namespace nxrt { void svc_memory_reset_for_tests(); }
 
+NXTEST(query_memory_reports_terminal_inaccessible_block_without_mapping_host_addresses) {
+    namespace mem = nxrt::mem;
+    REQUIRE(mem::init());
+    nxrt::svc_init();
+    const uint64_t out = mem::alloc_kernel(0x1000);
+    REQUIRE(out);
+    mem::vm_set(out, 0x1000, mem::kMemStack, 3);
+    struct Info { uint64_t base, size; uint32_t type, attribute, permission, ipc, device, padding; };
+    auto* info = reinterpret_cast<Info*>(out);
+    const uint64_t addresses[] = {mem::kGuestVaEnd, mem::kGuestVaEnd + 0x1000, ~uint64_t{0}};
+    ::Ctx c{};
+    for (const auto addr : addresses) {
+        c.x[0] = out;
+        c.x[1] = 123;
+        c.x[2] = addr;
+        nxrt::svc_dispatch(&c, 6);
+        CHECK_EQ(c.x[0], nxrt::kernel::kOk);
+        CHECK_EQ(c.x[1], uint64_t{0});
+        CHECK_EQ(info->base, mem::kGuestVaEnd);
+        CHECK_EQ(info->base + info->size, uint64_t{0});
+        CHECK_EQ(info->type, mem::kMemInaccessible);
+        CHECK_EQ(info->permission | info->attribute | info->ipc | info->device, 0u);
+    }
+    c.x[0] = mem::kGuestVaEnd;
+    c.x[2] = mem::kGuestVaEnd;
+    nxrt::svc_dispatch(&c, 6);
+    CHECK_EQ(c.x[0], nxrt::kernel::kInvalidAddress);
+    mem::shutdown();
+}
+
 NXTEST(stack_map_preserves_bytes_permissions_and_partial_unmap) {
     namespace mem = nxrt::mem;
     nxrt::svc_memory_reset_for_tests();

@@ -1298,10 +1298,22 @@ ServicePtr make_application_functions() {
             return 0;
         });
         s.add_cmd(22, "SetTerminateResult", ignored("SetTerminateResult"));
-        // Switch 2 commands with no input (sdk proxies 0x75001bd9f8 / 0x75001bda04): 320 returns two bytes, 321 one byte. Names unknown;
-        // zeros (false) is what boot ran on, and nothing reads them as an object.
+#ifdef _WIN32
         s.add_cmd(320, "Cmd320", ignored("IApplicationFunctions Cmd320", 2));
         s.add_cmd(321, "Cmd321", ignored("IApplicationFunctions Cmd321", 1));
+#else
+        // InitializeApplet applies these to screenshot/recording and RTC sharing permissions.
+        // This backend has no capture/sharing producer and rejects their enabling controls.
+        s.add_cmd(320, "GetInitialCaptureEnabled", [](Request&, Response& rsp) -> uint32_t {
+            rsp.push<uint8_t>(0);
+            rsp.push<uint8_t>(0);
+            return 0;
+        });
+        s.add_cmd(321, "GetInitialRtcSharingEnabled", [](Request&, Response& rsp) -> uint32_t {
+            rsp.push<uint8_t>(0);
+            return 0;
+        });
+#endif
         s.add_cmd(23, "GetDisplayVersion", [](Request&, Response& rsp) -> uint32_t {
             const std::string& v = profile().display_version;
             push_bytes(rsp, v.data(), v.size() < 15 ? v.size() : 15, 16);   // NUL-terminated 16-byte string
@@ -1608,6 +1620,8 @@ uint32_t set_focus_handling_mode(uint8_t first, uint8_t second, uint8_t third) {
     st().focus_policy_set = true;
     st().focus_flags = {first, second, third};
     st().suspend_home_sleep = third != 0;
+    NXLOG_D("am", "SetFocusHandlingMode accepted (%u,%u,%u)", static_cast<unsigned>(first),
+            static_cast<unsigned>(second), static_cast<unsigned>(third));
     update_suspend_locked();
     return 0;
 #endif
@@ -1622,6 +1636,7 @@ uint32_t set_out_of_focus_suspending(bool enabled) {
     std::lock_guard<std::mutex> lk(mu());
     if (!policy_ready_locked()) return kernel::kNotImplemented;
     st().always_suspend = enabled;
+    NXLOG_D("am", "SetOutOfFocusSuspendingEnabled accepted %s", enabled ? "true" : "false");
     st().focus_policy_set = true;
     update_suspend_locked();
     return 0;

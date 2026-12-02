@@ -195,6 +195,23 @@ through production dispatch. The POSIX subset also includes production IPC,
 thread ID/priority queries, creation/start/exit, core-mask application and synchronization waits;
 remaining calls return explicit unsupported results. Console scheduling priorities
 remain unsupported. The host no longer supplies a heap pointer or directly creates the guest heap.
+QueryMemory reports Horizon's terminal inaccessible region for addresses outside
+the guest VA: its base is the VA end and its unsigned size wraps back to zero.
+This is metadata, not permission to map or dereference a high host address;
+invalid or unwritable output pointers still fail. The contract follows
+[Atmosphere's QueryInfo](https://github.com/Atmosphere-NX/Atmosphere/blob/master/libraries/libmesosphere/source/kern_k_page_table_base.cpp).
+
+The initial capture/recording and RTC-sharing queries report disabled on POSIX:
+there is no capture/sharing producer, and enabling controls remain unsupported.
+The production add-on service is shared with Windows through `services/aoc.cpp`.
+Its isolated inventory contains no mounted add-on content or purchases; real
+count/list and event handles work, but POSIX preparation/mount controls return
+explicit unsupported errors rather than pretending to mount content. It does
+not inspect another installation or acquire DLC.
+
+The error-context writer `ectx:aw` remains outside this core. Its old Windows
+provider in `misc.cpp` drops contexts and returns descriptor zero; that behavior
+is not advertised as a real Android diagnostic-context backend.
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 V0.7 starts a handcrafted NSO at offset zero with x0=0/x1=the real adopted handle on a Java-owned background thread.

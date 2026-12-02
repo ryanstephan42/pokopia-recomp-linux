@@ -390,6 +390,35 @@ NXTEST(real_applet_proxy_exposes_focus_and_rejects_unported_controls) {
     REQUIRE(controller.ok && controller.msg.move.size() == 1);
     CHECK_EQ(send_msg(b, controller.msg.move[0], cmif(10, pack(uint32_t{0}))), 0u);
     CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kNotImplemented);
+    CHECK_EQ(send_msg(b, proxy, cmif(20)), 0u);
+    Reply application = reply_of(b);
+    REQUIRE(application.ok && application.msg.move.size() == 1);
+    for (const uint32_t command : {320u, 321u}) {
+        CHECK_EQ(send_msg(b, application.msg.move[0], cmif(command)), 0u);
+        const auto reply = reply_of(b);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK_EQ(at32(reply.msg.raw, 16), 0u);
+    }
+#endif
+    CHECK(nxrt::ipc::stub_names_requested().empty());
+}
+
+NXTEST(real_addon_inventory_is_empty_and_mounts_are_not_faked) {
+    fresh();
+    nxrt::services::register_aoc_service();
+    const uint32_t addon = get_service(connect("sm:"), "aoc:u");
+    Buf b;
+    CHECK_EQ(send_msg(b, addon, cmif(2)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    CHECK_EQ(at32(reply_of(b).msg.raw, 16), 0u);
+    CHECK_EQ(send_msg(b, addon, cmif(8)), 0u);
+    const auto reply = reply_of(b);
+    REQUIRE(reply.ok && result_of(reply) == 0 && reply.msg.copy.size() == 1);
+    const auto event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(reply.msg.copy[0]);
+    CHECK(event && !event->signaled());
+#ifndef _WIN32
+    CHECK_EQ(send_msg(b, addon, cmif(7)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kNotImplemented);
 #endif
     CHECK(nxrt::ipc::stub_names_requested().empty());
 }

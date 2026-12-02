@@ -476,10 +476,6 @@ void query_memory(::Ctx* c) {
         return;
     }
 #ifndef _WIN32
-    if (addr >= mem::kGuestVaEnd) {
-        fail(c, "QueryMemory (guest VA)", kernel::kInvalidAddress, out, addr, 0);
-        return;
-    }
     if (out >= mem::kGuestVaEnd || sizeof(MemoryInfo) > mem::kGuestVaEnd - out ||
         !mem::is_mapped(out, sizeof(MemoryInfo))) {
         fail(c, "QueryMemory (output)", kernel::kInvalidAddress, out, addr, 0);
@@ -494,7 +490,13 @@ void query_memory(::Ctx* c) {
         at = block.addr + block.size;
     }
 #endif
+#ifdef _WIN32
     const mem::VmInfo vi = mem::vm_query(addr);
+#else
+    // Horizon's final inaccessible block wraps to zero, terminating rtld's VA scan.
+    const mem::VmInfo vi = addr < mem::kGuestVaEnd ? mem::vm_query(addr) :
+        mem::VmInfo{mem::kGuestVaEnd, uint64_t{0} - mem::kGuestVaEnd, mem::kMemInaccessible, 0};
+#endif
     MemoryInfo info{};
     info.base_address = vi.addr;
     info.size = vi.size;

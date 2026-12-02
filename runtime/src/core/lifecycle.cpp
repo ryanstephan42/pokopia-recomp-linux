@@ -120,7 +120,7 @@ void unregister_guest_thread() {
 }
 
 void checkpoint() {
-    if (!participant || boundary.depth || !gate().requested.load(std::memory_order_acquire)) return;
+    if (!gate().requested.load(std::memory_order_acquire) || !participant || boundary.depth) return;
     std::fenv_t environment;
     if (std::fegetenv(&environment)) trap("cannot preserve guest host-FP environment at lifecycle safepoint", 0);
     {

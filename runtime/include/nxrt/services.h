@@ -30,6 +30,7 @@ void register_all();
 void register_log_service();
 // Registers the applet manager; POSIX rejects unsupported platform controls, saves and library applets.
 void register_am();
+void register_aoc_service();
 // Puts the process-wide state of every service back to its start-up value (tests, a restart of the guest).
 void reset_all();
 // Names of the services register_all() registers (sorted).

@@ -7,6 +7,8 @@ game data, keys, firmware, network access or external storage.
 The handwritten AArch64 guest enters at NSO offset zero with x0 = 0 and x1 = its real main-thread handle,
 acquires its heap through actual `svc #1` (SetHeapSize),
 and uses `svc #0x29` (GetInfo) and `svc #6` (QueryMemory) to validate selected regions and VM bounds.
+QueryMemory at the 39-bit end succeeds with the terminal inaccessible block (base=end,
+size=0-end, state=`0x10`, permissions zero); invalid/unwritable output pointers still reject.
 The host does not create/commit the heap or pass its pointer to the guest. The guest then builds the
 existing independent `tipc_request` fixture in guest-visible memory:
 type 17, two raw words, service name `set:sys`. The **production NSO decoder** decompresses the built-in handwritten

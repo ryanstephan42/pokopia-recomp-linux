@@ -184,11 +184,21 @@ test_main:
     mov x0, sp
     mov x2, #0x8000000000
     svc #6
-    mov w9, #0xcc01
-    cmp x0, x9
+    cbnz x0, fail
+    cbnz x1, fail
+    ldp x9, x10, [sp]
+    cmp x9, x2
     b.ne fail
-    cmp x1, #0x55
+    neg x11, x2
+    cmp x10, x11
     b.ne fail
+    ldr x9, [sp, #16]
+    cmp x9, #0x10
+    b.ne fail
+    ldr x9, [sp, #24]
+    cbnz x9, fail
+    ldr x9, [sp, #32]
+    cbnz x9, fail
     mov x1, #29
     mov x2, #0
     mov x3, #1
