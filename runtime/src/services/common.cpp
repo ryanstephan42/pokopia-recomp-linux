@@ -81,14 +81,19 @@ bool ServiceEvent::signaled() const { return st_->signaled; }
 
 // ---- ServiceSharedMemory ---------------------------------------------------------------------------------------------------------
 
-ServiceSharedMemory::ServiceSharedMemory(uint64_t size, const char* name) {
+ServiceSharedMemory::ServiceSharedMemory(uint64_t size, const char* name, uint32_t remote_perm) {
     const uint64_t rounded = (size + mem::kPage - 1) & ~(mem::kPage - 1);
+#ifdef _WIN32
     const uint64_t host = mem::alloc_kernel(rounded);
+#else
+    const uint64_t host = mem::shared_create(rounded);
+#endif
     if (!host) {
-        NXLOG_E("services", "shared memory '%s' (%llu bytes): kernel region exhausted", name, static_cast<unsigned long long>(size));
+        NXLOG_E("services", "shared memory '%s' (%llu bytes): backing allocation failed", name, static_cast<unsigned long long>(size));
         return;
     }
     obj_ = std::make_shared<kernel::KSharedMemory>();
+    obj_->remote_perm = remote_perm;
     obj_->size = rounded;
     obj_->host = host;
     obj_->name = name;

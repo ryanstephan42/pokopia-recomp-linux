@@ -31,10 +31,15 @@ void register_log_service();
 // Registers the applet manager; POSIX rejects unsupported platform controls, saves and library applets.
 void register_am();
 void register_aoc_service();
+// Registers only the pctl factory aliases, not unrelated offline network services.
+void register_parental_control_service();
 // POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
 // 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
 #ifndef _WIN32
 bool register_error_context_service(const std::string& directory);
+// Read-only production time:u, using host UTC/monotonic clocks and explicit UTC rules.
+// Other configured zones fail registration; no firmware timezone database is loaded.
+bool register_time_user_service();
 #endif
 // Resets volatile service state (tests, a restart of the guest), not persistent diagnostic records.
 void reset_all();
@@ -80,11 +85,11 @@ private:
 };
 
 // Shared memory handed to the guest (hid, pl:u, the audio renderer's work buffer ...). `host()` is where the service writes: it is the
-// kernel-region buffer until the guest maps the object (MapSharedMemory), and the guest's view afterwards (the kernel tracks that in
-// KSharedMemory::host), so always write through host(), never through a pointer cached at creation.
+// Windows kernel buffer until mapping, then the guest's view. POSIX keeps a stable
+// memfd primary coherent with all guest views. Always write through host().
 class ServiceSharedMemory {
 public:
-    explicit ServiceSharedMemory(uint64_t size, const char* name = "");
+    explicit ServiceSharedMemory(uint64_t size, const char* name = "", uint32_t remote_perm = 3);
     uint64_t host() const { return obj_ ? obj_->host : 0; }
     uint64_t size() const { return obj_ ? obj_->size : 0; }
     uint32_t new_handle() const;            // a new handle onto the same object (each handle is closed by the guest)

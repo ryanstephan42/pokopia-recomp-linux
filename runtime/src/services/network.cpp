@@ -751,7 +751,21 @@ struct PctlEvents {
     ServiceEvent unlinked;
 };
 
-std::shared_ptr<ipc::Service> make_pctl_service() {
+std::shared_ptr<ipc::Service> make_pctl_service(bool initialized) {
+#ifndef _WIN32
+    struct State { std::mutex mutex; bool initialized = false; };
+    auto state = std::make_shared<State>();
+    state->initialized = initialized;
+    return make_iface("nn::pctl::detail::ipc::IParentalControlService", [state](ipc::Service& service) {
+        service.add_cmd(1, "Initialize", [state](ipc::Request&, ipc::Response&) -> uint32_t {
+            std::lock_guard lock(state->mutex);
+            state->initialized = true;
+            NXLOG_I("pctl", "initialized local service; no Horizon restrictions are configured; policy controls unavailable");
+            return 0;
+        });
+    });
+#else
+    (void)initialized;
     auto ev = std::make_shared<PctlEvents>();
     return make_iface("nn::pctl::detail::ipc::IParentalControlService", [ev](ipc::Service& s) {
         rows(s, "pctl", {
@@ -829,12 +843,13 @@ std::shared_ptr<ipc::Service> make_pctl_service() {
             return 0;
         });
     });
+#endif
 }
 
 std::shared_ptr<ipc::Service> make_pctl_factory() {
     return make_iface("nn::pctl::detail::ipc::IParentalControlServiceFactory", [](ipc::Service& s) {
-        auto create = [](ipc::Request&, ipc::Response& rsp) -> uint32_t {
-            rsp.push_object(make_pctl_service());
+        auto create = [](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
+            rsp.push_object(make_pctl_service(req.cmd == 0));
             return 0;
         };
         cmd(s, "pctl", 0, "CreateService", create);
@@ -1275,6 +1290,11 @@ std::shared_ptr<ipc::Service> make_notif() {
 // Registration and reset.
 // =============================================================================================================================================
 
+void register_parental_control_service() {
+    for (const char* name : {"pctl", "pctl:s", "pctl:r", "pctl:a"})
+        add(name, [] { return make_pctl_factory(); });
+}
+
 void register_network() {
     const bool offline = config_get_bool("net", "offline", true);
     NXLOG_I("net", "network services: [net] offline=%s (no connection, no friends, no BCAT data in either mode)", offline ? "true" : "false");
@@ -1287,7 +1307,7 @@ void register_network() {
     add("nim:eca", [] { return make_nim_eca(); });
     for (const char* n : {"friend:u", "friend:v", "friend:m", "friend:s", "friend:a"}) add(n, [] { return make_friend_creator(); });
     for (const char* n : {"prepo:u", "prepo:a", "prepo:a2"}) add(n, [] { return make_prepo(); });
-    for (const char* n : {"pctl", "pctl:s", "pctl:r", "pctl:a"}) add(n, [] { return make_pctl_factory(); });
+    register_parental_control_service();
     for (const char* n : {"bcat:u", "bcat:a"}) add(n, [] { return make_bcat_creator(); });
     add("ldn:u", [] { return make_ldn_user_creator(); });
     for (const char* n : {"nsd:u", "nsd:a"}) add(n, [] { return make_nsd(); });

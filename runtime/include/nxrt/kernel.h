@@ -69,7 +69,8 @@ struct KEvent : KObject {                                  // readable and writa
 
 struct KSharedMemory : KObject {
     uint64_t size = 0;
-    uint64_t host = 0;           // backing memory (kernel region) the service writes to
+    uint64_t host = 0;           // server's backing/view pointer; POSIX keeps a stable coherent primary
+    uint32_t remote_perm = 3;   // POSIX guest-view permission ceiling (R or RW)
     std::string name;
     ObjType type() const override { return ObjType::SharedMemory; }
 };

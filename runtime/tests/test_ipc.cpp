@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -18,6 +19,7 @@
 #endif
 
 #include "data/hipc_vectors.h"
+#include "nxrt/config.h"
 #include "nxrt/hipc.h"
 #include "nxrt/ipc.h"
 #include "nxrt/kernel.h"
@@ -419,6 +421,165 @@ NXTEST(error_context_finite_slots_are_not_recycled) {
     CHECK(nxrt::services::register_error_context_service(directory.path()));
     reply = submit_context(registrar(connect("ectx:aw")), 0, pack(uint32_t{7}), memory.addr, 0);
     CHECK_EQ(result_of(reply), nxrt::kernel::kOutOfResource);
+}
+
+NXTEST(parental_control_factory_initializes_without_fake_policy_controls) {
+    fresh();
+    nxrt::services::register_parental_control_service();
+    CHECK(!nxrt::ipc::has_service("bsd:u"));
+    CHECK(!nxrt::ipc::has_service("ssl"));
+    for (const char* name : {"pctl", "pctl:s", "pctl:r", "pctl:a"}) {
+        const auto factory = get_service(connect("sm:"), name);
+        Buf wire;
+        CHECK_EQ(send_msg(wire, factory, cmif(1, pack(uint64_t{0}))), 0u);
+        auto reply = reply_of(wire);
+        REQUIRE(reply.msg.move.size() == 1);
+        const auto object = reply.msg.move[0];
+        CHECK_EQ(send_msg(wire, object, cmif(1)), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), 0u);
+        CHECK_EQ(send_msg(wire, object, cmif(1033, pack(uint32_t{1}))), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kStubService);
+    }
+}
+
+NXTEST(posix_time_user_uses_real_clocks_and_shared_context_without_write_rights) {
+    fresh();
+    nxrt::config_set("time", "zone", "unsupported-zone");
+    CHECK(!nxrt::services::register_time_user_service());
+    CHECK(!nxrt::ipc::has_service("time:u"));
+    nxrt::config_set("time", "zone", "UTC");
+    REQUIRE(nxrt::services::register_time_user_service());
+    CHECK(!nxrt::ipc::has_service("time:a"));
+    GuestPage memory;
+    REQUIRE(memory.addr != 0);
+    const auto service = get_service(connect("sm:"), "time:u");
+    auto invoke = [](uint32_t object, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        Buf wire;
+        CHECK_EQ(send_msg(wire, object, cmif(command, args)), 0u);
+        return reply_of(wire);
+    };
+    auto read_i64 = [](const Reply& reply, size_t offset) {
+        int64_t value = 0;
+        if (reply.msg.raw.size() >= offset + sizeof(value))
+            std::memcpy(&value, reply.msg.raw.data() + offset, sizeof(value));
+        else
+            CHECK(false);
+        return value;
+    };
+    auto clock_reply = invoke(service, 0);
+    REQUIRE(clock_reply.msg.move.size() == 1);
+    const auto clock = clock_reply.msg.move[0];
+    const auto unix_now = [] {
+        return std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    const auto before = unix_now();
+    auto now = invoke(clock, 0);
+    CHECK_EQ(result_of(now), 0u);
+    const auto current = read_i64(now, 16);
+    CHECK(current >= before && current <= unix_now());
+    CHECK_EQ(result_of(invoke(clock, 1, pack(int64_t{0}))), nxrt::services::res(116, 1));
+
+    auto steady_reply = invoke(service, 2);
+    REQUIRE(steady_reply.msg.move.size() == 1);
+    const auto steady = steady_reply.msg.move[0];
+    const auto point = invoke(steady, 0);
+    const auto later = invoke(steady, 0);
+    CHECK_EQ(result_of(point), 0u);
+    CHECK(read_i64(later, 16) >= read_i64(point, 16));
+    const auto context = invoke(clock, 2);
+    REQUIRE(context.msg.raw.size() >= 48);
+    REQUIRE(point.msg.raw.size() >= 40);
+    CHECK(std::equal(context.msg.raw.begin() + 32, context.msg.raw.begin() + 48,
+                     point.msg.raw.begin() + 24));
+    CHECK(read_i64(context, 16) + read_i64(context, 24) >= before);
+
+    const auto shared_reply = invoke(service, 20);
+    CHECK_EQ(result_of(shared_reply), 0u);
+    REQUIRE(shared_reply.msg.copy.size() == 1);
+    const auto shared = nxrt::kernel::handle_as<nxrt::kernel::KSharedMemory>(
+        shared_reply.msg.copy[0]);
+    REQUIRE(shared && shared->host);
+    CHECK_EQ(shared->size, 0x1000u);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(shared->host);
+    uint32_t index = 0;
+    std::memcpy(&index, bytes, sizeof index);
+    const auto* source = bytes + 8 + (index & 1) * 0x18 + 8;
+    CHECK(std::equal(source, source + 16, point.msg.raw.begin() + 24));
+    nxrt::svc_init();
+    Ctx mapping{};
+    const auto view = nxrt::mem::layout().alias_base + 0x200000;
+    mapping.x[0] = shared_reply.msg.copy[0];
+    mapping.x[1] = view;
+    mapping.x[2] = shared->size;
+    mapping.x[3] = 3;
+    nxrt::svc_dispatch(&mapping, 0x13);
+    CHECK_EQ(mapping.x[0], nxrt::kernel::kInvalidPermission);
+    mapping.x[0] = shared_reply.msg.copy[0];
+    mapping.x[3] = 1;
+    nxrt::svc_dispatch(&mapping, 0x13);
+    CHECK_EQ(mapping.x[0], 0u);
+    CHECK(std::memcmp(reinterpret_cast<const void*>(view), bytes, shared->size) == 0);
+    CHECK_EQ(nxrt::mem::vm_query(view).perm, 1u);
+    mapping.x[0] = shared_reply.msg.copy[0];
+    nxrt::svc_dispatch(&mapping, 0x14);
+    CHECK_EQ(mapping.x[0], 0u);
+
+    auto timezone_reply = invoke(service, 3);
+    REQUIRE(timezone_reply.msg.move.size() == 1);
+    const auto location = invoke(timezone_reply.msg.move[0], 0);
+    CHECK_EQ(result_of(location), 0u);
+    REQUIRE(location.msg.raw.size() >= 20);
+    CHECK(std::memcmp(location.msg.raw.data() + 16, "UTC", 4) == 0);
+    nxrt::config_clear();
+}
+
+NXTEST(posix_shared_memory_views_are_coherent_owned_and_independently_unmapped) {
+    fresh();
+    GuestPage memory;
+    REQUIRE(memory.addr != 0);
+    nxrt::services::ServiceSharedMemory object(0x1000, "coherence");
+    nxrt::services::ServiceSharedMemory other(0x1000, "other-object");
+    REQUIRE(object.ok() && other.ok());
+    const auto handle = object.new_handle(), wrong_handle = other.new_handle();
+    const auto primary = object.host();
+    const auto first = nxrt::mem::layout().alias_base + 0x200000, second = first + 0x2000;
+    nxrt::svc_init();
+    auto call = [](uint32_t svc, uint32_t h, uint64_t address, uint64_t size, uint32_t perm = 0) {
+        Ctx context{};
+        context.x[0] = h;
+        context.x[1] = address;
+        context.x[2] = size;
+        context.x[3] = perm;
+        nxrt::svc_dispatch(&context, svc);
+        return context.x[0];
+    };
+    auto* server = reinterpret_cast<uint32_t*>(primary);
+    *server = 7;
+    CHECK_EQ(call(0x13, handle, first, 0x1000, 3), 0u);
+    CHECK_EQ(call(0x13, handle, second, 0x1000, 1), 0u);
+    auto* writer = reinterpret_cast<uint32_t*>(first);
+    const auto* reader = reinterpret_cast<const uint32_t*>(second);
+    CHECK_EQ(*writer, 7u);
+    *server = 11;
+    CHECK_EQ(*reader, 11u);
+    *writer = 23;
+    CHECK_EQ(*server, 23u);
+    CHECK_EQ(*reader, 23u);
+    CHECK_EQ(object.host(), primary);
+    CHECK_EQ(call(0x13, wrong_handle, first, 0x1000, 3), nxrt::kernel::kInvalidMemoryState);
+    CHECK_EQ(*writer, 23u);
+    CHECK_EQ(call(0x14, wrong_handle, first, 0x1000), nxrt::kernel::kInvalidMemoryState);
+    CHECK_EQ(call(0x14, handle, first, 0x2000), nxrt::kernel::kInvalidMemoryState);
+    CHECK_EQ(call(0x14, handle, first, 0x1000), 0u);
+    CHECK_EQ(nxrt::mem::vm_query(first).state, nxrt::mem::kMemFree);
+    *server = 31;
+    CHECK_EQ(*reader, 31u);
+    CHECK_EQ(call(0x13, handle, first, 0x1000, 3), 0u);
+    CHECK_EQ(*writer, 31u);
+    CHECK_EQ(call(0x14, handle, first, 0x1000), 0u);
+    CHECK_EQ(call(0x14, handle, second, 0x1000), 0u);
+    CHECK_EQ(*server, 31u);
 }
 #endif
 

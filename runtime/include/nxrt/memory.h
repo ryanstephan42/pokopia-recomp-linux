@@ -71,6 +71,14 @@ bool protect(uint64_t addr, uint64_t size, Prot p);
 uint64_t alloc_kernel(uint64_t size, uint64_t align = kPage);   // committed RW memory from the kernel region (bump allocator)
 bool is_mapped(uint64_t addr, uint64_t size);                // every byte of the range is committed and accessible (VirtualQuery)
 
+#ifndef _WIN32
+// Process-owned memfd backing, retained until shutdown. The primary is a private
+// host address, not guest VA; exact guest views share its pages, never copies.
+uint64_t shared_create(uint64_t size);
+bool shared_map(uint64_t primary, uint64_t size, uint64_t at, Prot permission);
+bool shared_unmap(uint64_t primary, uint64_t size, uint64_t at);
+#endif
+
 // ---- heap section ---------------------------------------------------------------------------------------------------
 // One sparse backing object with a primary view at layout().heap_base; VA capacity is distinct from resident RAM.
 bool heap_create(uint64_t reserve_bytes);       // 0 = use the configured size; a second call is ignored

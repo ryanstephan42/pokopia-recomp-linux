@@ -7,6 +7,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/svc.h"
 #include "../../../runtime/tests/test_framework.h"
+namespace nxrt { void svc_memory_reset_for_tests(); }
 NXTEST_GROUP(bootstrap_info)
 
 NXTEST(system_resource_requires_explicit_metadata_on_posix) {
@@ -46,7 +47,67 @@ NXTEST(generic_timer_registers_follow_console_frequency) {
     CHECK(static_cast<uint64_t>(elapsed) <= guest_ns + 1000000ull);
 }
 
-namespace nxrt { void svc_memory_reset_for_tests(); }
+NXTEST(memory_permission_restores_noaccess_and_rejects_nondata_or_uncommitted_spans) {
+    namespace mem = nxrt::mem;
+    mem::shutdown();
+    REQUIRE(mem::init());
+    nxrt::svc_init();
+    const auto base = mem::kMainBase + 0x200000;
+    REQUIRE(mem::reserve_fixed(base, 0x10000, "permission fixture"));
+    REQUIRE(mem::commit(base, 0x1000));
+    mem::vm_set(base, 0x2000, mem::kMemCodeData, 3);
+    auto* value = reinterpret_cast<uint32_t*>(base);
+    *value = 42;
+    auto permission = [](uint64_t size, uint32_t perm) {
+        Ctx context{};
+        context.x[0] = base;
+        context.x[1] = size;
+        context.x[2] = perm;
+        nxrt::svc_dispatch(&context, 2);
+        return context.x[0];
+    };
+    CHECK_EQ(permission(0x1000, 0), nxrt::kernel::kOk);
+    CHECK_EQ(mem::vm_query(base).perm, 0u);
+    CHECK_EQ(permission(0x1000, 1), nxrt::kernel::kOk);
+    CHECK_EQ(*value, 42u);
+    CHECK_EQ(permission(0x2000, 3), nxrt::kernel::kInvalidMemoryState);
+    CHECK_EQ(mem::vm_query(base).perm, 1u);
+    CHECK_EQ(permission(0x1000, 5), nxrt::kernel::kInvalidPermission);
+    CHECK_EQ(permission(0x1000, 3), nxrt::kernel::kOk);
+    *value = 73;
+    mem::vm_set(base, 0x2000, mem::kMemCodeData, 3);
+    Ctx attribute{};
+    attribute.x[0] = base;
+    attribute.x[1] = 0x1000;
+    attribute.x[2] = 16;
+    attribute.x[3] = 16;
+    nxrt::svc_dispatch(&attribute, 3);
+    CHECK_EQ(attribute.x[0], nxrt::kernel::kOk);
+    CHECK_EQ(permission(0x1000, 1), nxrt::kernel::kInvalidMemoryState);
+    const auto out = mem::alloc_kernel(0x1000);
+    REQUIRE(out);
+    mem::vm_set(out, 0x1000, mem::kMemStack, 3);
+    struct Info { uint64_t base, size; uint32_t type, attribute, permission, ipc, device, padding; };
+    auto* info = reinterpret_cast<Info*>(out);
+    Ctx query{};
+    query.x[0] = out;
+    query.x[2] = base;
+    nxrt::svc_dispatch(&query, 6);
+    CHECK_EQ(query.x[0], nxrt::kernel::kOk);
+    CHECK_EQ(info->size, 0x1000u);
+    CHECK_EQ(info->attribute, 16u);
+    query.x[0] = out;
+    query.x[2] = base + 0x1000;
+    nxrt::svc_dispatch(&query, 6);
+    CHECK_EQ(query.x[0], nxrt::kernel::kOk);
+    CHECK_EQ(info->base, base + 0x1000);
+    CHECK_EQ(info->attribute, 0u);
+    mem::vm_set(base, 0x1000, mem::kMemCode, 3);
+    CHECK_EQ(permission(0x1000, 1), nxrt::kernel::kInvalidMemoryState);
+    CHECK_EQ(*value, 73u);
+    nxrt::svc_memory_reset_for_tests();
+    mem::shutdown();
+}
 
 NXTEST(query_memory_reports_terminal_inaccessible_block_without_mapping_host_addresses) {
     namespace mem = nxrt::mem;
@@ -100,6 +161,27 @@ NXTEST(stack_map_preserves_bytes_permissions_and_partial_unmap) {
     };
     CHECK_EQ(call(4, dst, src, 0x2000), nxrt::kernel::kOk);
     CHECK_EQ(mem::vm_query(src).perm, 0u);
+    c.x[0] = src;
+    c.x[1] = 0x1000;
+    c.x[2] = 3;
+    nxrt::svc_dispatch(&c, 2);
+    CHECK_EQ(c.x[0], nxrt::kernel::kInvalidMemoryState);
+    c.x[0] = dst;
+    c.x[1] = 0x2000;
+    c.x[2] = 0;
+    nxrt::svc_dispatch(&c, 2);
+    CHECK_EQ(c.x[0], nxrt::kernel::kOk);
+    CHECK_EQ(call(5, dst, src, 0x2000), nxrt::kernel::kInvalidMemoryState);
+    c.x[0] = src;
+    c.x[1] = 0x1000;
+    c.x[2] = 3;
+    nxrt::svc_dispatch(&c, 2);
+    CHECK_EQ(c.x[0], nxrt::kernel::kInvalidMemoryState);
+    c.x[0] = dst;
+    c.x[1] = 0x2000;
+    c.x[2] = 3;
+    nxrt::svc_dispatch(&c, 2);
+    CHECK_EQ(c.x[0], nxrt::kernel::kOk);
     CHECK_EQ(mem::vm_query(dst).state, mem::kMemStack);
     CHECK_EQ(*reinterpret_cast<uint64_t*>(dst), 0x1122334455667788ull);
     CHECK_EQ(call(4, dst + 0x10000, src, 0x2000), nxrt::kernel::kInvalidMemoryState);

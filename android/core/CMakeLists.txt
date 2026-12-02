@@ -47,7 +47,10 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/acc.cpp"
   "${runtime}/src/services/am.cpp"
   "${runtime}/src/services/aoc.cpp"
-  "${runtime}/src/services/ectx_posix.cpp")
+  "${runtime}/src/services/ectx_posix.cpp"
+  "${runtime}/src/services/network.cpp"
+  "${runtime}/src/services/time.cpp"
+  "${runtime}/src/services/timezone.cpp")
 target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)
 target_include_directories(nxrt_android_core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../recomp/include")
 target_compile_features(nxrt_android_core PUBLIC cxx_std_20)

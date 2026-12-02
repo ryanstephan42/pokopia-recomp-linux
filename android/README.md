@@ -8,6 +8,22 @@ IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
 The memory target implements the real `nxrt::mem` API using Android/Linux virtual memory.
 
+The opt-in production core also exposes the existing parental-control factory
+aliases with process-local initialization, not accepted-and-ignored policy
+controls. `register_time_user_service()` registers only read-only `time:u`,
+backed by actual host UTC and monotonic clocks. This port explicitly supports
+UTC calendar rules only; a different configured zone fails registration rather
+than silently substituting UTC. No firmware timezone database is accessed.
+
+POSIX service shared memory uses owned memfd backing with coherent, independently
+unmapped guest views (`MapSharedMemory`/`UnmapSharedMemory`), a stable server
+primary, and actual host page protections. Clock views are read-only; invalid
+permissions, ownership, size and occupied destinations fail explicitly. Backing
+is retained until memory-backend shutdown, bounded by `kKernelSize` in aggregate.
+The portable permission SVCs also enforce module-data permission locks and report
+their exact subranges through QueryMemory. Unsupported cache-attribute policies
+remain explicit errors. Windows retains its existing shared-view behavior.
+
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,
 every truncated input prefix, undersized output, and a descriptor address outside

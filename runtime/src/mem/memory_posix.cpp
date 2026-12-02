@@ -25,8 +25,9 @@ constexpr uint64_t kVmEnd = kGuestVaEnd;
 constexpr uint64_t kInternalBegin = 0x1000000000ull, kInternalEnd = kAliasBase;
 // Older kernels may ignore this flag: map_exact also verifies the returned address.
 constexpr int kFixedNoReplace = 0x100000;
-enum class Kind { Fixed, Internal, HeapReserve, AliasReserve, Heap, Alias, Private };
+enum class Kind { Fixed, Internal, HeapReserve, AliasReserve, Heap, Alias, Private, SharedPrimary, SharedAlias };
 bool anonymous(Kind kind) { return kind == Kind::Fixed || kind == Kind::Internal; }
+bool shared(Kind kind) { return kind == Kind::SharedPrimary || kind == Kind::SharedAlias; }
 bool reservation(Kind kind) { return kind == Kind::HeapReserve || kind == Kind::AliasReserve; }
 struct Page {
     bool committed = false;
@@ -54,6 +55,8 @@ bool g_reserve_regions = false;
 uint64_t g_default_heap = 0, g_heap_size = 0, g_committed = 0, g_kernel_next = kKernelBase;
 Layout g_layout;
 int g_fd = -1;
+std::map<uint64_t, int> g_shared_fds;
+uint64_t g_shared_bytes = 0;
 std::vector<bool> g_backed, g_counted;
 
 bool fail(const char* operation, const char* reason) {
@@ -276,6 +279,7 @@ bool commit_locked(uint64_t addr, uint64_t size, Prot p) {
     if (start == end) return true;
     Mapping* target = containing(start, end, base);
     if (!target) return fail("commit", "range is not inside one owned mapping");
+    if (shared(target->kind)) return fail("commit", "shared memory is already committed");
     if (reservation(target->kind)) return fail("commit", "capacity reservation requires a heap/view operation");
     std::vector<Change> changes;
     if (anonymous(target->kind)) {
@@ -284,7 +288,7 @@ bool commit_locked(uint64_t addr, uint64_t size, Prot p) {
         const uint64_t section_start = target->offset + start - base;
         const uint64_t section_end = section_start + end - start;
         for (const auto& [view, m] : g_maps) {
-            if (anonymous(m.kind) || reservation(m.kind)) continue;
+            if (anonymous(m.kind) || reservation(m.kind) || shared(m.kind)) continue;
             const uint64_t first = std::max(section_start, m.offset);
             const uint64_t limit = std::min(section_end, m.offset + m.size);
             for (uint64_t off = first; off < limit; off += host_page()) {
@@ -504,6 +508,12 @@ void shutdown() {
     }
     if (g_fd >= 0 && close(g_fd)) os_fail("close heap memfd");
     g_fd = -1;
+    for (const auto& [primary, fd] : g_shared_fds) {
+        (void)primary;
+        if (close(fd)) os_fail("close shared memfd");
+    }
+    g_shared_fds.clear();
+    g_shared_bytes = 0;
     g_heap_size = g_default_heap = g_committed = 0;
     g_backed.clear();
     g_counted.clear();
@@ -587,6 +597,71 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     if (!commit_locked(at, size, Prot::RW)) return 0;
     g_kernel_next = at + size;
     return at;
+}
+
+uint64_t shared_create(uint64_t size) {
+    if (!init()) return 0;
+    std::lock_guard lock(g_mutex);
+    if (g_poisoned || !size || size % kPage || size % host_page() ||
+        size > kKernelSize - g_shared_bytes) {
+        fail("shared_create", "invalid alignment/size, exhausted shared budget or unusable backend");
+        return 0;
+    }
+    const int fd = static_cast<int>(syscall(SYS_memfd_create, "nxrt-shared-memory", MFD_CLOEXEC));
+    if (fd < 0) { os_fail("memfd_create shared memory"); return 0; }
+    if (ftruncate(fd, static_cast<off_t>(size))) {
+        os_fail("ftruncate shared memory");
+        if (close(fd)) os_fail("close failed shared memfd");
+        return 0;
+    }
+    void* view = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (view == MAP_FAILED) {
+        os_fail("mmap shared primary");
+        if (close(fd)) os_fail("close failed shared memfd");
+        return 0;
+    }
+    const auto primary = address(view);
+    g_maps.emplace(primary, Mapping{size, Kind::SharedPrimary, 0, Prot::RW,
+                                    std::vector<Page>(size / host_page(), {true, Prot::RW})});
+    g_shared_fds.emplace(primary, fd);
+    g_shared_bytes += size;
+    return primary;
+}
+
+bool shared_map(uint64_t primary, uint64_t size, uint64_t at, Prot permission) {
+    std::lock_guard lock(g_mutex);
+    const auto backing = g_maps.find(primary);
+    const auto fd = g_shared_fds.find(primary);
+    if (g_poisoned || backing == g_maps.end() || backing->second.kind != Kind::SharedPrimary ||
+        fd == g_shared_fds.end() || size != backing->second.size ||
+        !at || at % kPage || at % host_page() || at >= kVmEnd || size > kVmEnd - at ||
+        (permission != Prot::R && permission != Prot::RW))
+        return fail("shared_map", "invalid backing, range or permissions");
+    const bool reserved_alias = g_reserve_regions && at >= g_layout.alias_base &&
+        at - g_layout.alias_base < kAliasSize;
+    void* view = reserved_alias ? map_reserved(at, size, Kind::AliasReserve, fd->second, 0) :
+                                map_exact(at, size, MAP_SHARED, fd->second);
+    if (!view) return false;
+    g_maps.emplace(at, Mapping{size, Kind::SharedAlias, primary, permission,
+                              std::vector<Page>(size / host_page())});
+    std::vector<Change> changes{{at, 0, static_cast<size_t>(size / host_page()),
+                                  {true, permission}, {}}};
+    if (apply(changes)) return true;
+    if (unmap_locked(at, Kind::SharedAlias) && reserved_alias)
+        restore_reservation(at, size, Kind::AliasReserve);
+    return false;
+}
+
+bool shared_unmap(uint64_t primary, uint64_t size, uint64_t at) {
+    std::lock_guard lock(g_mutex);
+    const auto view = g_maps.find(at);
+    if (g_poisoned || view == g_maps.end() || view->second.kind != Kind::SharedAlias ||
+        view->second.offset != primary || view->second.size != size)
+        return fail("shared_unmap", "no matching shared-object view");
+    if (!unmap_locked(at, Kind::SharedAlias)) return false;
+    if (g_reserve_regions && at >= g_layout.alias_base && at - g_layout.alias_base < kAliasSize)
+        return restore_reservation(at, size, Kind::AliasReserve);
+    return true;
 }
 
 bool heap_create(uint64_t reserve_bytes) {
