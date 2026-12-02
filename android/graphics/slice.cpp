@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "slice.h"
+#include "nxrt/ftrace.h"
 
 #include <array>
 #include <cmath>
@@ -121,6 +122,7 @@ bool check_nvn_presentation(gfx::Device& device, gfx::Renderer& renderer, std::s
         }
         if (wrong) return fail("NVN mask/scissor/presentation pixel mismatch: " + std::to_string(wrong));
         diag_frame_tick();
+        ft::frame();
         NXLOG_I("android.gfx", "NVN_PRESENT_PASS %ux%u flip=%d pixels=%zu wrong=0", width, height, flip,
                 pixels.size() / 4);
     }

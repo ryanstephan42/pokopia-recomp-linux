@@ -3,11 +3,16 @@
 #include "platform_window.h"
 #include "nvn_app.h"
 #include "astc2bc7.h"
+#include "nxrt/ftrace.h"
 
 #include <array>
 #include <cstdlib>
 
 int main() {
+    struct Trace {
+        Trace() { nxrt::ft::start_from_config(); }
+        ~Trace() { nxrt::ft::stop(); }
+    } trace;
     if (!std::getenv("VK_DRIVER_FILES") || !std::getenv("NXRT_NVN_SHADER_CACHE")) {
         std::fputs("FAIL: explicitly select a software ICD and an isolated asset-free shader-cache directory\n", stderr);
         return 1;

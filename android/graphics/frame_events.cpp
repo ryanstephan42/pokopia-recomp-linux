@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Graphics-target provider until the full POSIX diagnostics core owns these hooks.
 #include "nxrt/diag.h"
-#include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/overlay.h"
 
@@ -25,7 +24,6 @@ void diag_frame_tick_nolisten() { frames.fetch_add(1, std::memory_order_relaxed)
 void diag_frame_tick() {
     frames.fetch_add(1, std::memory_order_relaxed);
     soak_note_frame();
-    ft::frame();
     if (auto function = listener.load(std::memory_order_acquire)) function();
 }
 uint64_t diag_frame_count() { return frames.load(std::memory_order_relaxed); }
