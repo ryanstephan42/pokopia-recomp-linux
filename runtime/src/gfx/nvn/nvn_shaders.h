@@ -319,7 +319,11 @@ private:
     void pack_prefetch();                                              // own thread
     void preload_done();                                               // the last preload worker as it ends
     void pack_build(size_t missing);                                   // own thread
+#ifdef _WIN32
     void* pack_file_ = nullptr;                                        // HANDLE of preload.pack; set in open(), then read-only
+#else
+    int pack_file_ = -1;                                               // POSIX descriptor; set in open(), then read-only
+#endif
     uint64_t pack_data_end_ = 0;
     std::unordered_map<std::string, PackEntry> pack_;                  // the usable entries; set in open(), then read-only
     std::atomic<bool> pack_stop_{false};
@@ -358,7 +362,8 @@ private:
 
 // The process-wide cache. Opens itself on first use from config [nvn] shader_cache (environment NXRT_NVN_SHADER_CACHE);
 // if that is empty, the first of ./shader_cache/spirv and <executable folder>/shader_cache/spirv that has a
-// results.tsv. A failed open is logged once and every find returns null.
+// results.tsv. Android requires an explicit path: app_process is not the APK's cache location.
+// A failed open is logged once and every find returns null.
 ShaderCache& shader_cache();
 
 }  // namespace nxrt::nvn::be
