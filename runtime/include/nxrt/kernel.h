@@ -200,6 +200,17 @@ void sleep_ns(int64_t ns);               // high-resolution sleep; <= 0 yields
 
 // ---- kernel-level synchronisation (the SVC semantics; kernel_sync.cpp) -------------------------------------------------------
 // ArbitrateLock / WaitProcessWideKeyAtomic / WaitForAddress ... operate on guest memory words. Exposed for tests and for HLE code.
+// Guest-word accesses below require stable accessible memory (RW for mutations);
+// these backends are NOT exposed as POSIX SVCs. Alignment alone is not an
+// access check. is_mapped accepts R/RX pages and vm_query is independent metadata.
+// Exposure requires an authoritative committed-page/permission borrow excluding
+// unmap, decommit and protection changes for each short atomic/read/write phase.
+// Release every borrow and subsystem lock before parking/lifecycle suspension;
+// re-borrow at handover/reacquisition, propagating access failure to the waiter.
+// Use kernel-lock -> memory-borrow ordering, with no reverse callback into kernel
+// synchronization. A borrow must not outlive its operation or pin pages for a wait.
+// Mutex owner-scoped queues/retained real handles are a separate unresolved gate;
+// the address-only queues cannot authenticate which caller may hand over a waiter.
 uint32_t arbitrate_lock(uint32_t owner_handle, uint64_t addr, uint32_t tag);
 uint32_t arbitrate_unlock(uint64_t addr);
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns);

@@ -76,11 +76,14 @@ void svc_register_sync_group() {
     svc_register(0x17, svc_reset_signal);
     svc_register(0x19, svc_cancel_synchronization);
     svc_register(0x45, svc_create_event);
-    // POSIX deliberately leaves 0x1A..0x1D and 0x34..0x35 unregistered. Their backend
-    // checks word alignment, not mapped read/write access, and does not validate mutex
-    // owner handles, waiter tags or unlock ownership. SignalToAddress computes signed
-    // value + 1 / value - 1 / value - 2; timed waits add now_ns() + timeout_ns.
-    // Those operations can overflow for valid register inputs.
-    // Those existing Windows handlers remain in svc_register_thread_group().
+    // POSIX deliberately leaves 0x1A..0x1D and 0x34..0x35 unregistered.
+    // is_mapped accepts read-only pages; vm_query is independent guest metadata,
+    // not the actual page permissions. Neither retains a mapping across an atomic.
+    // Exposure needs permission-aware, short-lived memory borrows (never across a
+    // park), including re-borrow on mutex handover and process-key signaling.
+    // Mutex queues also need owner-scoped waiters and retained non-pseudo thread
+    // handles, not just address matching. Horizon stores the caller's tag verbatim;
+    // it resolves the owner when contending/reacquiring, not by authenticating tags.
+    // The Windows handlers remain in the thread group.
 }
 }

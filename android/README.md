@@ -45,11 +45,14 @@ its existing BCrypt/test-replay path.
 The portable event SVC group supports genuine paired-event creation, writable
 signaling, clearing, atomic readable reset and synchronization cancellation.
 Allocation failures do not strand the handle-table lock or leak a half-pair.
-The system-tick query uses the existing production clock. The current-processor
-query lacks a POSIX scheduler provider. Mutex/process-key/address-arbitration SVCs remain unavailable
-until their guest-memory/owner validation and overflow handling are safe;
-compiling the underlying kernel code is not proof those entrypoints can be
-blindly registered.
+The system-tick query uses the existing production clock. Wait deadlines saturate
+instead of overflowing. The current-processor query lacks a POSIX scheduler
+provider. Mutex/process-key/address-arbitration SVCs remain unavailable:
+their corrected arithmetic does not supply permission-aware guest-memory
+borrows or owner-scoped waiter/handle validation. Memory borrows must exclude
+unmap/protection changes during access, never span a park, and be reacquired
+for handover. Compiling or testing the underlying algorithms with stable
+memory is not proof those entrypoints can be blindly registered.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,

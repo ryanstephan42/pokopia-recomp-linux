@@ -3,6 +3,7 @@
 #include <barrier>
 #include <chrono>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -111,6 +112,57 @@ void join(uint32_t handle) {
 bool waiting() {
     return k::sync_wait_report().find("WaitSynchronization waiters: 1\n") != std::string::npos;
 }
+
+#ifndef _WIN32
+// Direct backend tests use stable RW allocations. The guest-word SVCs are not
+// registered until the memory backend can lend permission-checked atomic access.
+struct WordWait {
+    uint64_t word = 0, key = 0;
+    uint32_t owner = 0;
+    int mode = 0;
+    int32_t value = 0;
+    uint32_t result = ~0u;
+    bool acquired = false;
+    std::atomic<bool> returned{false};
+};
+
+void word_waiter(::Ctx* c) {
+    nxrt::lifecycle::Boundary boundary(nxrt::lifecycle::BoundaryKind::Svc);
+    auto& w = *reinterpret_cast<WordWait*>(c->x[0]);
+    const uint32_t tag = k::current_thread()->handle;
+    if (w.mode == 0) w.result = k::arbitrate_lock(w.owner, w.word, tag);
+    else if (w.mode == 1) {
+        __atomic_store_n(reinterpret_cast<uint32_t*>(w.word), tag, __ATOMIC_SEQ_CST);
+        w.result = k::wait_process_wide_key(w.word, w.key, tag, std::numeric_limits<int64_t>::max());
+    } else {
+        w.result = k::wait_for_address(w.word, 2, w.value, std::numeric_limits<int64_t>::max());
+    }
+    if (w.mode != 2 && w.result == k::kOk) {
+        w.acquired = (__atomic_load_n(reinterpret_cast<uint32_t*>(w.word), __ATOMIC_SEQ_CST) & ~k::kHandleWaitMask) == tag;
+        w.result = k::arbitrate_unlock(w.word);
+    }
+    w.returned = true;
+}
+
+uint32_t start_word_waiter(WordWait& wait) {
+    constexpr uint64_t entry = 0x100100;
+    nxrt::fn_register(entry, word_waiter);
+    k::ThreadParams p;
+    p.entry = entry;
+    p.arg = reinterpret_cast<uint64_t>(&wait);
+    p.stack_top = nxrt::mem::alloc_kernel(0x4000) + 0x4000;
+    const uint32_t handle = k::thread_create(p);
+    if (!handle || k::thread_start(handle) != k::kOk) std::_Exit(3);
+    return handle;
+}
+
+bool queued(const char* kind, size_t count = 1) {
+    const auto report = k::sync_wait_report();
+    size_t found = 0, pos = 0;
+    while ((pos = report.find(kind, pos)) != std::string::npos) { ++found; ++pos; }
+    return found == count;
+}
+#endif
 }
 
 NXTEST(event_endpoints_share_state_enforce_access_and_survive_peer_close) {
@@ -272,3 +324,125 @@ NXTEST(readable_event_wait_wakes_times_out_and_cancels) {
     CHECK_EQ(pending.result, k::kCancelled);
     CHECK_EQ(pending.retry_result, k::kTimedOut);
 }
+
+#ifndef _WIN32
+NXTEST(address_backend_wraparound_and_extreme_deadline_real_wake) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    const uint64_t addr = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(addr != 0);
+    auto* word = reinterpret_cast<uint32_t*>(addr);
+    *word = 0x7fffffffu;
+    CHECK_EQ(k::signal_to_address(addr, 1, INT32_MAX, 1), k::kOk);
+    CHECK_EQ(*word, 0x80000000u);
+    CHECK_EQ(k::wait_for_address(addr, 1, 0, 0), k::kTimedOut);
+    CHECK_EQ(*word, 0x7fffffffu);
+    CHECK_EQ(k::signal_to_address(addr, 2, INT32_MAX, 0), k::kOk);
+    CHECK_EQ(*word, 0x80000000u);
+    CHECK_EQ(k::signal_to_address(addr, 1, 0, 1), k::kInvalidState);
+    CHECK_EQ(k::wait_for_address(addr + 1, 2, 0, 0), k::kInvalidAddress);
+    CHECK_EQ(k::signal_to_address(addr + 1, 0, 0, 1), k::kInvalidAddress);
+    CHECK_EQ(k::wait_for_address(addr, 3, 0, 0), k::kInvalidEnum);
+    CHECK_EQ(k::signal_to_address(addr, 3, 0, 1), k::kInvalidEnum);
+
+    WordWait a, b;
+    a.word = b.word = addr;
+    a.mode = b.mode = 2;
+    a.value = b.value = INT32_MIN;
+    const uint32_t first = start_word_waiter(a), second = start_word_waiter(b);
+    CHECK(wait_until([] { return queued("WaitForAddress", 2); }));
+    const uint64_t generation = nxrt::lifecycle::set_suspended(true);
+    CHECK(nxrt::lifecycle::wait_suspended(generation, 5000));
+    CHECK_EQ(k::signal_to_address(addr, 2, INT32_MIN, 0), k::kOk);
+    CHECK_EQ(*word, 0x7fffffffu);  // broadcast decrements once, not twice
+    CHECK(!a.returned.load() && !b.returned.load());
+    nxrt::lifecycle::set_suspended(false);
+    join(first);
+    join(second);
+    CHECK_EQ(a.result, k::kOk);
+    CHECK_EQ(b.result, k::kOk);
+}
+
+NXTEST(mutex_backend_contended_handover_and_process_key_reacquire) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    const uint64_t addr = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(addr != 0);
+    const uint32_t owner = k::main_thread_adopt(0x4000, "sync-owner");
+    REQUIRE(owner != 0);
+    struct Release { ~Release() { k::main_thread_release(); } } release;
+    auto* word = reinterpret_cast<uint32_t*>(addr);
+    __atomic_store_n(word, owner | k::kHandleWaitMask, __ATOMIC_SEQ_CST);
+    WordWait mutex;
+    mutex.word = addr;
+    mutex.owner = owner;
+    const uint32_t first = start_word_waiter(mutex);
+    CHECK(wait_until([] { return queued("mutex hand-over"); }));
+    CHECK_EQ(k::arbitrate_unlock(addr), k::kOk);
+    join(first);
+    CHECK_EQ(mutex.result, k::kOk);
+    CHECK(mutex.acquired);
+    CHECK_EQ(*word, 0u);
+
+    WordWait cv;
+    cv.mode = 1;
+    cv.word = addr;
+    cv.key = addr + 7;  // Horizon rounds the key down to a word
+    const uint32_t second = start_word_waiter(cv);
+    CHECK(wait_until([] { return queued("process-wide key"); }));
+    CHECK_EQ(*word, 0u);
+    CHECK_EQ(*reinterpret_cast<uint32_t*>(addr + 4), 1u);
+    __atomic_store_n(word, owner, __ATOMIC_SEQ_CST);
+    CHECK_EQ(k::signal_process_wide_key(addr + 5, 1), k::kOk);
+    CHECK(wait_until([] { return queued("mutex hand-over"); }));
+    CHECK(!cv.returned.load());
+    CHECK_EQ(*word, owner | k::kHandleWaitMask);
+    CHECK_EQ(*reinterpret_cast<uint32_t*>(addr + 4), 0u);
+    CHECK_EQ(k::arbitrate_unlock(addr), k::kOk);
+    join(second);
+    CHECK_EQ(cv.result, k::kOk);
+    CHECK(cv.acquired);
+    CHECK_EQ(*word, 0u);
+    *word = owner;
+    CHECK_EQ(k::wait_process_wide_key(addr, addr + 7, owner, 0), k::kTimedOut);
+    CHECK_EQ(*word, 0u);  // timeout returns unlocked; guest SDK must reacquire
+}
+
+NXTEST(address_wait_diagnostics_do_not_read_a_decommitted_word) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    WordWait wait;
+    wait.mode = 2;
+    wait.word = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(wait.word != 0);
+    const uint32_t handle = start_word_waiter(wait);
+    CHECK(wait_until([] { return queued("WaitForAddress"); }));
+    CHECK(nxrt::mem::decommit(wait.word, 0x1000));
+    CHECK(!nxrt::mem::is_mapped(wait.word, 4));
+    CHECK(queued("WaitForAddress"));
+    // Plain signaling only looks up the address in the queue, not its contents.
+    CHECK_EQ(k::signal_to_address(wait.word, 0, 0, 1), k::kOk);
+    join(handle);
+    CHECK_EQ(wait.result, k::kOk);
+}
+
+NXTEST(extreme_wait_synchronization_deadline_is_not_an_immediate_timeout) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    Pair pair;
+    REQUIRE(pair.create());
+    Wait wait;
+    wait.list = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(wait.list != 0);
+    *reinterpret_cast<uint32_t*>(wait.list) = pair.read;
+    wait.timeout = std::numeric_limits<int64_t>::max();
+    const uint32_t handle = create_waiter(wait);
+    REQUIRE(handle != 0);
+    REQUIRE(k::thread_start(handle) == k::kOk);
+    CHECK(wait_until(waiting));
+    CHECK(!wait.returned.load());
+    CHECK_EQ(call(0x11, pair.write), k::kOk);
+    join(handle);
+    CHECK_EQ(wait.result, k::kOk);
+}
+#endif

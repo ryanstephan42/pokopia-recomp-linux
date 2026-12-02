@@ -740,8 +740,7 @@ NXTEST(signal_to_address_increment_if_equal) {
 }
 
 // ---- 14: SignalToAddress type 2 (SignalAndModifyBasedOnWaitingThreadCountIfEqual) ---------------------------------------
-// The rules below are the ones kernel_sync.cpp implements (Switchbrew names the call but does not spell the rules out, and no
-// primary source for them could be fetched). The test pins the implementation's table.
+// Public reference: Atmosphere KAddressArbiter::SignalAndModifyByWaitingCountIfEqual.
 
 NXTEST(signal_to_address_modify_by_waiting_count) {
     begin();
@@ -749,7 +748,7 @@ NXTEST(signal_to_address_modify_by_waiting_count) {
     type2_scenario(0, 10, -1, 11, 0);    // no waiters, count <= 0: value + 1
     type2_scenario(1, 10, 1, 9, 1);      // 1 waiter <= count 1: value - 1, wakes it
     type2_scenario(2, 10, 1, 10, 1);     // 2 waiters > count 1: value unchanged, wakes one
-    type2_scenario(2, 10, -1, 8, 2);     // count <= 0 with waiters: value - 2, wakes all
+    type2_scenario(2, 10, -1, 9, 2);     // count <= 0 with waiters: value - 1, wakes all
     end();
 }
 

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <string>
 #include <atomic>
 #include <vector>
@@ -86,6 +87,19 @@ int64_t now_ns() {
 #endif
 }
 
+// Horizon saturates deadlines which exceed its signed timer range.
+int64_t wait_deadline(int64_t timeout_ns) {
+    if (timeout_ns <= 0) return 0;
+    const int64_t now = now_ns();
+    return now > std::numeric_limits<int64_t>::max() - timeout_ns
+        ? std::numeric_limits<int64_t>::max() : now + timeout_ns;
+}
+
+uint32_t wait_milliseconds(int64_t remaining_ns) {
+    const int64_t ms = remaining_ns / 1000000 + (remaining_ns % 1000000 != 0);
+    return static_cast<uint32_t>(std::min<int64_t>(ms, 0x7FFFFFFE));
+}
+
 // set_blocked_hook: the host thread that runs a hook while it is blocked in a kernel wait, and the hook.
 std::atomic<uint32_t> g_blocked_tid{0};
 std::atomic<void (*)()> g_blocked_fn{nullptr};
@@ -130,14 +144,13 @@ void sleep_locked(KThread& t, uint32_t ms) {
 
 // Waits (g_k held, released while sleeping) until t.wake or the timeout; false on timeout.
 bool block_on_wake(KThread& t, int64_t timeout_ns) {
-    const int64_t until = timeout_ns < 0 ? 0 : now_ns() + timeout_ns;
+    const int64_t until = wait_deadline(timeout_ns);
     while (!t.wake) {
         uint32_t ms = UINT32_MAX;
         if (timeout_ns >= 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return false;
-            int64_t m = (rem + 999999) / 1000000;
-            ms = static_cast<uint32_t>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
+            ms = wait_milliseconds(rem);
         }
         sleep_locked(t, ms);
     }
@@ -177,8 +190,10 @@ std::string sync_wait_report() {
     auto list = [&](const char* kind, const std::vector<KThread*>& v, uint64_t KThread::*field) {
         for (KThread* t : v) {
             const uint64_t a = t->*field;
-            std::snprintf(b, sizeof b, "  %-18s %s (guest %llu) address 0x%llx value 0x%08x tag 0x%x wake %d\n", kind, t->name.c_str(),
-                          static_cast<unsigned long long>(t->id), static_cast<unsigned long long>(a), a ? load32(a) : 0u, t->wait_tag, t->wake ? 1 : 0);
+            // A waiter does not retain a memory borrow. Diagnostics must not dereference
+            // its address: the mapping may have disappeared while the thread slept.
+            std::snprintf(b, sizeof b, "  %-18s %s (guest %llu) address 0x%llx tag 0x%x wake %d\n", kind, t->name.c_str(),
+                          static_cast<unsigned long long>(t->id), static_cast<unsigned long long>(a), t->wait_tag, t->wake ? 1 : 0);
             out += b;
         }
     };
@@ -211,6 +226,10 @@ uint32_t arbitrate_unlock(uint64_t addr) {
 }
 
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns) {
+#ifndef _WIN32
+    // The Horizon ABI aligns the key down; only the mutex must be aligned.
+    key &= ~uint64_t{3};
+#endif
     if (mutex & 3 || key & 3) return kInvalidAddress;
     Guard g;
     KThread& me = self();
@@ -238,6 +257,9 @@ uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64
 }
 
 uint32_t signal_process_wide_key(uint64_t key, int32_t count) {
+#ifndef _WIN32
+    key &= ~uint64_t{3};
+#endif
     if (key & 3) return kInvalidAddress;
     Guard g;
     int n = 0;
@@ -307,17 +329,18 @@ uint32_t signal_to_address(uint64_t addr, uint32_t type, int32_t value, int32_t 
         case 0:  // Signal
             break;
         case 1:  // SignalAndIncrementIfEqual
-            if (!cas32(addr, static_cast<uint32_t>(value), static_cast<uint32_t>(value + 1))) return kInvalidState;
+            if (!cas32(addr, static_cast<uint32_t>(value), static_cast<uint32_t>(value) + 1u)) return kInvalidState;
             break;
         case 2: {  // SignalAndModifyByWaitingCountIfEqual
-            int32_t updated;
+            // The guest operation is a 32-bit atomic update, including wraparound.
+            uint32_t updated;
             if (count <= 0)
-                updated = waiters ? value - 2 : value + 1;
+                updated = waiters ? static_cast<uint32_t>(value) - 1u : static_cast<uint32_t>(value) + 1u;
             else if (waiters)
-                updated = waiters <= count ? value - 1 : value;
+                updated = waiters <= count ? static_cast<uint32_t>(value) - 1u : static_cast<uint32_t>(value);
             else
-                updated = value + 1;
-            if (!cas32(addr, static_cast<uint32_t>(value), static_cast<uint32_t>(updated))) return kInvalidState;
+                updated = static_cast<uint32_t>(value) + 1u;
+            if (!cas32(addr, static_cast<uint32_t>(value), updated)) return kInvalidState;
             break;
         }
     }
@@ -348,7 +371,7 @@ uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t ti
             if (objs[i]->signaled()) return i;
         return -1;
     };
-    const int64_t until = timeout_ns <= 0 ? 0 : now_ns() + timeout_ns;
+    const int64_t until = wait_deadline(timeout_ns);
     Guard g;
     KThread& me = self();
     g_sync_waiters.push_back(&me);
@@ -372,8 +395,7 @@ uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t ti
         if (timeout_ns > 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return kTimedOut;
-            int64_t m = (rem + 999999) / 1000000;
-            ms = static_cast<uint32_t>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
+            ms = wait_milliseconds(rem);
         }
         sleep_locked(me, ms);
     }
