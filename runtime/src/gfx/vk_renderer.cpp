@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU
 // timestamps, resize and minimise handling, screenshots, overlay hook.
+#ifndef NXRT_GFX_NO_PNG
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_surface.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -17,9 +19,11 @@
 #include "nxrt/log.h"
 #include "nxrt/lowlat.h"
 #include "nxrt/platform.h"
+#ifdef _WIN32
 #include "extras/hdr_capture.h"
-#include "extras/hdr_math.h"
 #include "extras/win_display.h"
+#endif
+#include "extras/hdr_math.h"
 #include "vk_gauges.h"
 
 namespace nxrt::gfx {
@@ -96,6 +100,10 @@ void wait_screenshot_writes() {
 }
 
 bool save_png_rgba(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+#ifdef NXRT_GFX_NO_PNG
+    NXLOG_E(kTag, "PNG writing is not built into this graphics target: %s (%ux%u, data %p)", path.c_str(), w, h, static_cast<const void*>(rgba));
+    return false;
+#else
     SDL_Surface* s = SDL_CreateSurfaceFrom(static_cast<int>(w), static_cast<int>(h), SDL_PIXELFORMAT_RGBA32, const_cast<uint8_t*>(rgba),
                                            static_cast<int>(w * 4));
     if (!s) return false;
@@ -103,9 +111,15 @@ bool save_png_rgba(const std::string& path, const uint8_t* rgba, uint32_t w, uin
     SDL_DestroySurface(s);
     if (!ok) NXLOG_E(kTag, "could not write %s: %s", path.c_str(), SDL_GetError());
     return ok;
+#endif
 }
 
 bool load_png_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* w, uint32_t* h) {
+#ifdef NXRT_GFX_NO_PNG
+    NXLOG_E(kTag, "PNG loading is not built into this graphics target: %s (outputs %p %p %p)", path.c_str(),
+            static_cast<void*>(rgba), static_cast<void*>(w), static_cast<void*>(h));
+    return false;
+#else
     SDL_Surface* s = SDL_LoadPNG(path.c_str());
     if (!s) return false;
     SDL_Surface* c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32);
@@ -117,6 +131,7 @@ bool load_png_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t
     for (int y = 0; y < c->h; ++y) std::memcpy(rgba->data() + static_cast<size_t>(y) * c->w * 4, static_cast<uint8_t*>(c->pixels) + static_cast<size_t>(y) * c->pitch, static_cast<size_t>(c->w) * 4);
     SDL_DestroySurface(c);
     return true;
+#endif
 }
 
 ImageDiff compare_rgba(const uint8_t* a, uint32_t aw, uint32_t ah, const uint8_t* b, uint32_t bw, uint32_t bh) {
@@ -306,8 +321,9 @@ struct Renderer::Impl {
         hs.game_max_fall = prev.game_max_fall;
         hs.game_display_max_nits = prev.game_display_max_nits;
         hs.metadata_serial = prev.metadata_serial + 1;
-        const bool forced = es.hdr.mode == extras::HdrMode::On || es.hdr.mode == extras::HdrMode::Native;   // Native: the game's HDR TV path, forced like On
         wanted = extras::OutputKind::Sdr8;
+#ifdef _WIN32
+        const bool forced = es.hdr.mode == extras::HdrMode::On || es.hdr.mode == extras::HdrMode::Native;
         if (es.hdr.mode != extras::HdrMode::Off) {
             bool o10 = false, osc = false;
             extras::DisplayHdrInfo di;
@@ -346,6 +362,10 @@ struct Renderer::Impl {
             }
             hs.peak_ratio = wanted == extras::OutputKind::Sdr8 ? 1.0f : extras::peak_ratio(hs.peak_nits, hs.paper_white_nits, static_cast<float>(es.hdr.highlight_boost));
         }
+#else
+        if (es.hdr.mode == extras::HdrMode::Auto)
+            NXLOG_I(kTag, "HDR display negotiation is not ported on this platform; selecting SDR");
+#endif
         hs.output = extras::OutputKind::Sdr8;     // the swapchain sets the real one
         extras::hdr_set_state(hs);
         NXLOG_I(kTag, "HDR: mode %d, scene %s, wanted output %s, paper white %.0f nits, peak %.0f nits, peak ratio %.2f", static_cast<int>(es.hdr.mode), hs.scene_hdr ? "HDR" : "SDR",
@@ -592,6 +612,15 @@ struct Renderer::Impl {
 };
 
 std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc_in, std::string* error) {
+#ifndef _WIN32
+    const auto hdr = extras::settings().hdr.mode;
+    if (hdr == extras::HdrMode::On || hdr == extras::HdrMode::Native) {
+        const char* why = "HDR display negotiation/capture is not ported on this platform";
+        NXLOG_E(kTag, "%s", why);
+        if (error) *error = why;
+        return nullptr;
+    }
+#endif
     std::unique_ptr<Renderer> r(new Renderer());
     r->impl_ = new Impl();
     Impl& s = *r->impl_;
@@ -635,6 +664,11 @@ Renderer::~Renderer() {
 bool Renderer::begin_frame(FrameInfo* out) {
     Impl& s = *impl_;
     if (s.in_frame) end_frame();   // a forgotten end_frame must not wedge the slot
+    if (s.st.last_result < 0 && s.st.last_result != VK_ERROR_OUT_OF_DATE_KHR && s.st.last_result != VK_ERROR_SURFACE_LOST_KHR) {
+        NXLOG_E(kTag, "renderer must be recreated after failed GPU operation (%d)", static_cast<int>(s.st.last_result));
+        s.st.skipped++;
+        return false;
+    }
     int pw = static_cast<int>(s.headless_w), ph = static_cast<int>(s.headless_h);
     if (!s.headless) platform::pixel_size(&pw, &ph);
     if (!s.headless && (pw == 0 || ph == 0)) {
@@ -666,7 +700,9 @@ bool Renderer::begin_frame(FrameInfo* out) {
         idx = static_cast<uint32_t>(s.frame_number % s.targets.size());
     } else {
         VkResult r = vkAcquireNextImageKHR(s.vk(), s.swapchain, UINT64_MAX, slot.acquire, VK_NULL_HANDLE, &idx);
+        s.st.last_result = r;
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
+            NXLOG_W(kTag, "swapchain image acquisition requires surface recovery (%d)", static_cast<int>(r));
             s.dirty = true;
             s.st.out_of_date++;
             s.st.skipped++;
@@ -783,12 +819,15 @@ void Renderer::end_frame() {
             si.signalSemaphoreInfoCount = 2;
         }
     }
+    bool submitted = false;
     {
         std::lock_guard<std::mutex> lk(s.dev->queue_mutex());
         VkResult r = vkQueueSubmit2(s.dev->queue(), 1, &si, slot.fence);
+        s.st.last_result = r;
+        submitted = r == VK_SUCCESS;
         if (r != VK_SUCCESS) NXLOG_E(kTag, "vkQueueSubmit2 failed (%d)", static_cast<int>(r));
         else if (probe_value) s.probe_published.store(probe_value);
-        if (!s.headless) {
+        if (!s.headless && submitted) {
             VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             pi.waitSemaphoreCount = 1;
             pi.pWaitSemaphores = &t.render_done;
@@ -802,7 +841,9 @@ void Renderer::end_frame() {
                 pi.pNext = &pid;
             }
             r = vkQueuePresentKHR(s.dev->queue(), &pi);
+            s.st.last_result = r;
             s.st.presents++;
+            if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) s.st.presents_succeeded++;
             if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
                 s.dirty = true;
                 s.st.out_of_date++;
@@ -812,6 +853,15 @@ void Renderer::end_frame() {
         }
     }
     if (!s.headless && s.latency) s.latency->present_end();
+    if (!submitted) {
+        if (cap) s.dev->destroy_buffer(cap);
+        if (!s.cap_path.empty()) g_png_writes.fetch_sub(1);
+        s.cap_pending.store(false, std::memory_order_relaxed);
+        s.cap_path.clear();
+        s.cap_out = nullptr;
+        s.cap_w = s.cap_h = nullptr;
+        return;
+    }
     s.st.frames++;
     s.frame_number++;
     {   // [gfx] log_fps = 1: one line per second with the presented frame rate and the GPU time of the present command buffer (output pass, FSR 1)
@@ -836,6 +886,7 @@ void Renderer::end_frame() {
         s.dev->destroy_buffer(cap);
         std::vector<uint8_t> px;
         if (s.kind != extras::OutputKind::Sdr8) {
+#ifdef _WIN32
             // HDR: the PNG is the picture clipped to SDR (paper white = 1.0); next to it a false-colour map of the brightness above paper white and a
             // PFM with the scene-linear values (1.0 = paper white), and the statistics in the log.
             const extras::HdrState hs = extras::hdr_state();
@@ -855,6 +906,9 @@ void Renderer::end_frame() {
             } else {
                 px.assign(static_cast<size_t>(w) * h * 4, 0);
             }
+#else
+            NXLOG_E(kTag, "HDR capture is not supported on this platform");
+#endif
         } else {
             px = std::move(raw);
             if (s.format == VK_FORMAT_B8G8R8A8_UNORM || s.format == VK_FORMAT_B8G8R8A8_SRGB)
@@ -914,6 +968,10 @@ extras::OutputKind Renderer::output_kind() const { return impl_->kind; }
 VkColorSpaceKHR Renderer::color_space() const { return impl_->color_space; }
 uint32_t Renderer::format_serial() const { return impl_->format_serial; }
 VkSwapchainKHR Renderer::swapchain() const { return impl_->swapchain; }
+bool Renderer::swapchain_ready() const {
+    return !impl_->headless && impl_->swapchain && !impl_->dirty && impl_->extent.width && impl_->extent.height &&
+           impl_->st.last_result >= 0;
+}
 extras::LowLatency* Renderer::low_latency() { return impl_->latency.get(); }
 
 VkExtent2D Renderer::extent() const { return impl_->extent; }

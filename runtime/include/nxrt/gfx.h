@@ -257,6 +257,8 @@ struct RendererStats {
     uint64_t out_of_date = 0;             // OUT_OF_DATE / SUBOPTIMAL results seen
     uint64_t screenshots = 0;
     double gpu_ms_last = 0, gpu_ms_avg = 0;
+    uint64_t presents_succeeded = 0;      // VK_SUCCESS or VK_SUBOPTIMAL_KHR, not merely a present call
+    VkResult last_result = VK_NOT_READY; // most recent acquire/submit/present outcome
 };
 
 class Renderer {
@@ -294,6 +296,7 @@ public:
     VkColorSpaceKHR color_space() const;
     uint32_t format_serial() const;
     VkSwapchainKHR swapchain() const;
+    bool swapchain_ready() const;        // live, nonzero surface swapchain, no pending rebuild or failed GPU operation
     extras::LowLatency* low_latency();                 // never null; check enabled()
 
     VkExtent2D extent() const;

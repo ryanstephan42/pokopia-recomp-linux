@@ -263,7 +263,9 @@ void register_vma_gauges(VmaAllocator a, VkPhysicalDeviceType type) {
         g_guard_heap = mp ? vk_guard_discount_heap(*mp, type) : -1;
         g_guard_vma = a;
     }
+#ifdef _WIN32
     nxrt::memguard_set_discount(&gpu_bytes_for_guard);
+#endif
     auto cache = std::make_shared<VmaStatsCache>();
     nxrt::gauge_register("vma.device_usage_mb", [a, heap] {
         VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
@@ -282,7 +284,9 @@ void register_vma_gauges(VmaAllocator a, VkPhysicalDeviceType type) {
 }
 
 void unregister_vma_gauges() {
+#ifdef _WIN32
     nxrt::memguard_set_discount(nullptr);
+#endif
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);   // waits for a guard read in flight; later reads see a null allocator
         g_guard_vma = nullptr;
@@ -344,10 +348,14 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     std::string gpu_want = !desc.gpu.empty() ? desc.gpu : config_get_str("gfx", "gpu", "");
 
     // DLSS / DLAA: Streamline must see the instance, device and swapchain calls, so the loader functions come from sl.interposer.dll
+#ifdef _WIN32
     if (PFN_vkGetInstanceProcAddr sl_gipa = extras::streamline_preinit()) volkInitializeCustom(sl_gipa);
-    else if (volkInitialize() != VK_SUCCESS) return fail("no Vulkan loader found (vulkan-1.dll)");
-    uint32_t inst_version = 0;
-    vkEnumerateInstanceVersion(&inst_version);
+    else
+#endif
+    if (volkInitialize() != VK_SUCCESS) return fail("no Vulkan loader found");
+    uint32_t inst_version = VK_API_VERSION_1_0;
+    if (!vkEnumerateInstanceVersion) return fail("Vulkan 1.3 is required; the loader only provides Vulkan 1.0");
+    if (vkEnumerateInstanceVersion(&inst_version) != VK_SUCCESS) return fail("could not query the Vulkan loader version");
     if (inst_version < VK_API_VERSION_1_3) return fail("Vulkan 1.3 is required; the loader offers less");
 
     if (!headless && !platform::has_window()) return fail("no platform window: create one (platform::create_window) or run headless");
