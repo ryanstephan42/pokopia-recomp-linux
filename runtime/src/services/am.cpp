@@ -8,6 +8,7 @@
 // Adapted from Ryujinx src/Ryujinx.HLE/HOS/Services/Am (MIT): the result codes, the LaunchParameterKind values, the preselected user
 // layout (AppletAE/Storage/StorageHelper.cs MakeLaunchParams) and the GamePlay recording command id.
 // Adapted from SuperMarioWonderRecomp runtime/src/svc_am.cpp (MIT): the window controller's applet resource user id.
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cstdio>
@@ -102,6 +103,12 @@ struct AmState {
     uint64_t tick_base_ns = 0;
     std::optional<uint32_t> terminate_result;
     bool restart_message_enabled = false;
+    bool startup_logo_notify = false, running = false;
+    uint32_t cpu_boost_mode = 0;
+    std::optional<uint32_t> performance_mode;
+    std::array<uint32_t, 2> performance_config{0x00020003, 0x00020004};
+    bool cpu_overclock_enabled = false;
+    ServiceEvent resolution_event{false};
 #endif
     bool operation_notify = false;                     // SetOperationModeChangedNotification
     bool performance_notify = false;                   // SetPerformanceModeChangedNotification
@@ -150,6 +157,17 @@ void queue_message(uint32_t msg) {
 }
 
 #ifndef _WIN32
+uint32_t performance_mode_locked() { return st().performance_mode.value_or(st().docked ? 1u : 0u); }
+uint32_t performance_config_locked(uint32_t mode) {
+    if (st().cpu_boost_mode == 1) return mode ? 0x92220009 : 0x9222000a;
+    if (st().cpu_boost_mode == 2) return mode ? 0x9222000b : 0x9222000c;
+    return st().performance_config[mode];
+}
+uint32_t current_config_locked() { return performance_config_locked(performance_mode_locked()); }
+void performance_changed_locked(uint32_t old_mode) {
+    if (old_mode != performance_mode_locked() && st().performance_notify)
+        queue_message(kMsgPerformanceModeChanged);
+}
 void update_suspend_locked() {
     auto& s = st();
     const bool wanted = s.host_focus_known && s.focus_policy_set &&
@@ -379,7 +397,11 @@ ServicePtr make_common_state_getter() {
         });
         s.add_cmd(6, "GetPerformanceMode", [](Request&, Response& rsp) -> uint32_t {   // nn::oe::PerformanceMode: Handheld 0, Boost 1
             std::lock_guard<std::mutex> lk(mu());
+#ifdef _WIN32
             rsp.push<uint32_t>(st().docked ? 1u : 0u);
+#else
+            rsp.push<uint32_t>(performance_mode_locked());
+#endif
             return 0;
         });
         s.add_cmd(8, "GetBootMode", ignored("GetBootMode", 1));
@@ -446,7 +468,14 @@ ServicePtr make_common_state_getter() {
             return 0;
         });
         s.add_cmd(61, "GetDefaultDisplayResolutionChangeEvent", [](Request&, Response& rsp) -> uint32_t {
+#ifdef _WIN32
             rsp.out_copy.push_back(never_event().new_handle());
+#else
+            std::lock_guard guard(mu());
+            const auto handle = st().resolution_event.new_handle();
+            if (!handle) return kernel::kOutOfHandles;
+            rsp.out_copy.push_back(handle);
+#endif
             return 0;
         });
         s.add_cmd(62, "GetHdcpAuthenticationState", ignored("GetHdcpAuthenticationState", 4));
@@ -456,10 +485,45 @@ ServicePtr make_common_state_getter() {
         });
         s.add_cmd(66, "SetCpuBoostMode", ignored("SetCpuBoostMode"));
         s.add_cmd(67, "CancelCpuBoostMode", ignored("CancelCpuBoostMode"));
+#ifndef _WIN32
+        s.add_cmd(66, "SetCpuBoostMode", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 4 || req.arg<uint32_t>(0) > 1) {
+                NXLOG_W("am", "SetCpuBoostMode: expected application boost mode 0 or 1");
+                return kernel::kInvalidCombination;
+            }
+            return amctl::set_cpu_boost_mode(req.arg<uint32_t>(0));
+        });
+        s.add_cmd(67, "CancelCpuBoostMode", [](Request&, Response&) { return amctl::set_cpu_boost_mode(0); });
+        s.add_cmd(90, "SetPerformanceConfigurationChangedNotification", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+            if (!req.arg<uint8_t>(0)) return 0;
+            NXLOG_W("am", "SetPerformanceConfigurationChangedNotification: delivery ABI not implemented by the POSIX backend");
+            return kernel::kNotImplemented;
+        });
+        s.add_cmd(91, "GetCurrentPerformanceConfiguration", [](Request&, Response& rsp) -> uint32_t {
+            std::lock_guard guard(mu());
+            rsp.push<uint32_t>(current_config_locked());
+            return 0;
+        });
+        s.add_cmd(10, "RequestToAcquireSleepLock", ignored("RequestToAcquireSleepLock: no host sleep-lock provider"));
+        s.add_cmd(13, "GetAcquiredSleepLockEvent", ignored("GetAcquiredSleepLockEvent: no host sleep-lock provider"));
+        s.add_cmd(30, "GetHomeButtonReaderLockAccessor", ignored("GetHomeButtonReaderLockAccessor: no host button arbitration"));
+        s.add_cmd(31, "GetReaderLockAccessorEx", ignored("GetReaderLockAccessorEx: no host button arbitration"));
+        s.add_cmd(32, "GetWriterLockAccessorEx", ignored("GetWriterLockAccessorEx: no host button arbitration"));
+        s.add_cmd(51, "SetVrModeEnabled", ignored("SetVrModeEnabled: no VR provider"));
+        s.add_cmd(53, "BeginVrModeEx", ignored("BeginVrModeEx: no VR provider"));
+        s.add_cmd(54, "EndVrModeEx", ignored("EndVrModeEx: no VR provider"));
+        s.add_cmd(63, "GetHdcpAuthenticationStateChangeEvent", ignored("GetHdcpAuthenticationStateChangeEvent: no HDCP provider"));
+        s.add_cmd(110, "OpenMyGpuErrorHandler", ignored("OpenMyGpuErrorHandler: no guest GPU-error protocol"));
+#endif
         s.add_cmd(68, "GetBuiltInDisplayType", ignored("GetBuiltInDisplayType", 4));
         // 21.0.0+: the start-up logo is gone at once (there is none here), so the message is queued when it is asked for.
         s.add_cmd(130, "EnableStartupLogoDisappearedMessage", [](Request&, Response&) -> uint32_t {
             std::lock_guard<std::mutex> lk(mu());
+#ifndef _WIN32
+            if (st().startup_logo_notify) return 0;
+            st().startup_logo_notify = true;
+#endif
             queue_message(kMsgStartupLogoDisappeared);
             return 0;
         });
@@ -487,6 +551,10 @@ ServicePtr make_common_state_getter() {
             rsp.push<uint8_t>(st().vr_mode_3d ? 1 : 0);
             return 0;
         });
+#ifndef _WIN32
+        s.add_cmd(1000, "BeginVrMode3d", ignored("BeginVrMode3d: no VR provider"));
+        s.add_cmd(1001, "EndVrMode3d", ignored("EndVrMode3d: no VR provider"));
+#endif
     });
 }
 
@@ -508,7 +576,14 @@ ServicePtr make_self_controller() {
 #endif
         });
         for (uint32_t id : {2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
+#ifdef _WIN32
             s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [](Request&, Response&) -> uint32_t { return 0; });
+#else
+            s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [id](Request&, Response&) -> uint32_t {
+                NXLOG_W("am", "ISelfController Cmd%u: sharing control not implemented by the POSIX backend", id);
+                return kernel::kNotImplemented;
+            });
+#endif
 #ifdef _WIN32
         s.add_cmd(0, "Exit", [](Request&, Response&) -> uint32_t {
             NXLOG_W("am", "Exit requested by the application: nothing ends the run here (the shell is not linked into the services)");
@@ -528,12 +603,26 @@ ServicePtr make_self_controller() {
             return 0;
         });
         s.add_cmd(10, "SetScreenShotPermission", ignored("SetScreenShotPermission"));
+#ifndef _WIN32
+        s.add_cmd(10, "SetScreenShotPermission", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 4 || req.arg<uint32_t>(0) > 2) return kernel::kInvalidCombination;
+            if (req.arg<uint32_t>(0) == 2) return 0; // Capture is already disabled, including initial capability queries.
+            NXLOG_W("am", "SetScreenShotPermission: capture enabling not implemented by the POSIX backend");
+            return kernel::kNotImplemented;
+        });
+#endif
         s.add_cmd(11, "SetOperationModeChangedNotification", [](Request& req, Response&) -> uint32_t {
+#ifndef _WIN32
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+#endif
             std::lock_guard<std::mutex> lk(mu());
             st().operation_notify = req.arg<uint8_t>(0) != 0;
             return 0;
         });
         s.add_cmd(12, "SetPerformanceModeChangedNotification", [](Request& req, Response&) -> uint32_t {
+#ifndef _WIN32
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+#endif
             std::lock_guard<std::mutex> lk(mu());
             st().performance_notify = req.arg<uint8_t>(0) != 0;
             return 0;
@@ -577,6 +666,13 @@ ServicePtr make_self_controller() {
             return 0;
         });
         s.add_cmd(62, "SetIdleTimeDetectionExtension", [](Request& req, Response&) -> uint32_t {
+#ifndef _WIN32
+            if (req.in_size < 4 || req.arg<uint32_t>(0) > 2) return kernel::kInvalidCombination;
+            if (req.arg<uint32_t>(0) != 0) {
+                NXLOG_W("am", "SetIdleTimeDetectionExtension: host idle control not implemented by the POSIX backend");
+                return kernel::kNotImplemented;
+            }
+#endif
             std::lock_guard<std::mutex> lk(mu());
             st().idle_extension = req.arg<uint32_t>(0);
             return 0;
@@ -587,6 +683,13 @@ ServicePtr make_self_controller() {
             return 0;
         });
         s.add_cmd(68, "SetAutoSleepDisabled", [](Request& req, Response&) -> uint32_t {
+#ifndef _WIN32
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+            if (req.arg<uint8_t>(0)) {
+                NXLOG_W("am", "SetAutoSleepDisabled: host sleep control not implemented by the POSIX backend");
+                return kernel::kNotImplemented;
+            }
+#endif
             std::lock_guard<std::mutex> lk(mu());
             st().auto_sleep_disabled = req.arg<uint8_t>(0) != 0;
             return 0;
@@ -614,6 +717,17 @@ ServicePtr make_self_controller() {
         s.add_cmd(100, "SetAlbumImageTakenNotificationEnabled", ignored("SetAlbumImageTakenNotificationEnabled"));
         s.add_cmd(110, "SetApplicationAlbumUserData", ignored("SetApplicationAlbumUserData"));
         s.add_cmd(120, "SaveCurrentScreenshot", ignored("SaveCurrentScreenshot"));
+#ifndef _WIN32
+        s.add_cmd(40, "CreateManagedDisplayLayer", ignored("CreateManagedDisplayLayer: no console VI layer provider"));
+        s.add_cmd(44, "CreateManagedDisplaySeparableLayer", ignored("CreateManagedDisplaySeparableLayer: no console VI layer provider"));
+        s.add_cmd(1000, "Cmd1000", ignored("ISelfController Cmd1000: unknown wire semantics"));
+        s.add_cmd(100, "SetAlbumImageTakenNotificationEnabled", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) return kernel::kInvalidCombination;
+            if (!req.arg<uint8_t>(0)) return 0;
+            NXLOG_W("am", "SetAlbumImageTakenNotificationEnabled: no POSIX album producer");
+            return kernel::kNotImplemented;
+        });
+#endif
     });
 }
 
@@ -1325,6 +1439,7 @@ ServicePtr make_application_functions() {
         s.add_cmd(22, "SetTerminateResult", ignored("SetTerminateResult"));
 #else
         s.add_cmd(22, "SetTerminateResult", [](Request& req, Response&) -> uint32_t {
+            if (req.in_size < 4) return kernel::kInvalidSize;
             const auto result = req.arg<uint32_t>(0);
             {
                 std::lock_guard lock(mu());
@@ -1410,6 +1525,10 @@ ServicePtr make_application_functions() {
             return 0;
         });
         s.add_cmd(40, "NotifyRunning", [](Request&, Response& rsp) -> uint32_t {
+#ifndef _WIN32
+            std::lock_guard guard(mu());
+            st().running = true;
+#endif
             rsp.push<uint8_t>(1);
             return 0;
         });
@@ -1493,6 +1612,25 @@ ServicePtr make_application_functions() {
             rsp.out_copy.push_back(never_event().new_handle());
             return 0;
         });
+#ifndef _WIN32
+        s.add_cmd(25, "ExtendSaveData", ignored("ExtendSaveData: no POSIX save provider"));
+        s.add_cmd(26, "GetSaveDataSize", ignored("GetSaveDataSize: no POSIX save provider"));
+        s.add_cmd(37, "GetLimitedApplicationLicenseUpgradableEvent", ignored("GetLimitedApplicationLicenseUpgradableEvent: no license provider"));
+        s.add_cmd(50, "GetPseudoDeviceId", ignored("GetPseudoDeviceId: no device-identity provider"));
+        s.add_cmd(65, "IsGamePlayRecordingSupported", [](Request&, Response& rsp) -> uint32_t {
+            rsp.push<uint8_t>(0);
+            return 0;
+        });
+        s.add_cmd(66, "InitializeGamePlayRecording", ignored("InitializeGamePlayRecording: no capture provider"));
+        s.add_cmd(100, "InitializeApplicationCopyrightFrameBuffer", ignored("InitializeApplicationCopyrightFrameBuffer: no capture overlay provider"));
+        s.add_cmd(130, "GetGpuErrorDetectedSystemEvent", ignored("GetGpuErrorDetectedSystemEvent: no guest GPU-error producer"));
+        s.add_cmd(140, "GetFriendInvitationStorageChannelEvent", ignored("GetFriendInvitationStorageChannelEvent: no notification producer"));
+        s.add_cmd(141, "TryPopFromFriendInvitationStorageChannel", ignored("TryPopFromFriendInvitationStorageChannel: no notification producer"));
+        s.add_cmd(150, "GetNotificationStorageChannelEvent", ignored("GetNotificationStorageChannelEvent: no notification producer"));
+        s.add_cmd(151, "TryPopFromNotificationStorageChannel", ignored("TryPopFromNotificationStorageChannel: no notification producer"));
+        s.add_cmd(160, "GetHealthWarningDisappearedSystemEvent", ignored("GetHealthWarningDisappearedSystemEvent: no health-warning provider"));
+        s.add_cmd(210, "GetUnknownEvent210", ignored("IApplicationFunctions Cmd210: unknown event semantics"));
+#endif
     });
 }
 
@@ -1522,8 +1660,14 @@ ServicePtr make_application_proxy() {
         // Switch 2 (switchbrew [S2]): 40 IPerformanceFunctions, 60 IGraphicsScalingParametersFunctions. Commands unknown so far:
         // stub objects that log what the game asks of them.
         s.add_cmd(40, "GetPerformanceFunctions", [](Request&, Response& rsp) -> uint32_t {
+#ifdef _WIN32
             rsp.push_object(std::make_shared<ipc::StubService>("IPerformanceFunctions"));
             return 0;
+#else
+            (void)rsp;
+            NXLOG_W("am", "GetPerformanceFunctions: Switch 2 protocol not implemented by the POSIX backend");
+            return kernel::kNotImplemented;
+#endif
         });
         s.add_cmd(60, "GetGraphicsScalingParametersFunctions", [](Request&, Response& rsp) -> uint32_t {
             // nn::oe::GetCurrentGraphicsScale (sdk) maps the first word of cmd 10 to a scale level: 10 -> 0, 20 -> 1, 30 -> 2 (anything else
@@ -1541,7 +1685,12 @@ ServicePtr make_application_proxy() {
                     r.push<uint64_t>(0);
                     return 0;
                 });
+#ifdef _WIN32
                 g.add_cmd(1050, "SetGraphicsScalingNotification (S2)", [](Request&, Response&) -> uint32_t { return 0; });
+#else
+                g.add_cmd(1050, "SetGraphicsScalingNotification (S2)",
+                          ignored("SetGraphicsScalingNotification: no guest graphics-scale event producer"));
+#endif
             }));
             return 0;
         });
@@ -1614,9 +1763,21 @@ void notify_exit_request() {
 
 void set_docked(bool docked) {
     std::lock_guard<std::mutex> lk(mu());
+#ifndef _WIN32
+    if (st().docked == docked) return;
+    const auto old_mode = performance_mode_locked();
+    uint32_t old_w = 0, old_h = 0, w = 0, h = 0;
+    default_resolution(st().docked, &old_w, &old_h);
+    default_resolution(docked, &w, &h);
+#endif
     st().docked = docked;
     if (st().operation_notify) queue_message(kMsgOperationModeChanged);
+#ifdef _WIN32
     if (st().performance_notify) queue_message(kMsgPerformanceModeChanged);
+#else
+    if (w != old_w || h != old_h) st().resolution_event.signal();
+    performance_changed_locked(old_mode);
+#endif
 }
 
 void set_focus(bool in_focus) {
@@ -1696,6 +1857,56 @@ bool in_focus() {
 }
 
 #ifndef _WIN32
+PerformanceSnapshot performance_snapshot() {
+    std::lock_guard guard(mu());
+    return {performance_mode_locked(), st().cpu_boost_mode,
+            {performance_config_locked(0), performance_config_locked(1)}, st().cpu_overclock_enabled};
+}
+uint32_t set_cpu_boost_mode(uint32_t mode) {
+    if (mode > 2) {
+        NXLOG_W("am", "SetCpuBoostMode: invalid mode %u", mode);
+        return kernel::kInvalidCombination;
+    }
+    std::lock_guard guard(mu());
+    st().cpu_boost_mode = mode;
+    return 0;
+}
+uint32_t set_performance_mode(uint32_t mode) {
+    if (mode > 1) {
+        NXLOG_W("apm", "RequestPerformanceMode: invalid mode %u", mode);
+        return res(148, 1);
+    }
+    std::lock_guard guard(mu());
+    const auto old_mode = performance_mode_locked();
+    st().performance_mode = mode;
+    performance_changed_locked(old_mode);
+    return 0;
+}
+uint32_t set_performance_configuration(uint32_t mode, uint32_t configuration) {
+    constexpr std::array<uint32_t, 16> known{0x10000, 0x10001, 0x20000, 0x20001, 0x20003, 0x20004,
+        0x20005, 0x20006, 0x92220007, 0x92220008, 0x92220009, 0x9222000a, 0x9222000b, 0x9222000c,
+        0x10002, 0x20002};
+    if (mode > 1 || std::find(known.begin(), known.end(), configuration) == known.end() ||
+        (!mode && (configuration == 0x10001 || configuration == 0x20000))) {
+        NXLOG_W("apm", "SetPerformanceConfiguration: invalid mode/configuration (%u, 0x%x)", mode, configuration);
+        return res(148, 1);
+    }
+    if (configuration == 0x10002 || configuration == 0x20002) {
+        NXLOG_W("apm", "SetPerformanceConfiguration: SDEV profiles not implemented by the POSIX backend");
+        return kernel::kNotImplemented;
+    }
+    std::lock_guard guard(mu());
+    st().performance_config[mode] = configuration;
+    return 0;
+}
+void set_cpu_overclock_enabled(bool enabled) {
+    std::lock_guard guard(mu());
+    st().cpu_overclock_enabled = enabled;
+}
+bool application_running() {
+    std::lock_guard guard(mu());
+    return st().running;
+}
 std::optional<uint32_t> termination_result() {
     std::lock_guard lock(mu());
     return st().terminate_result;

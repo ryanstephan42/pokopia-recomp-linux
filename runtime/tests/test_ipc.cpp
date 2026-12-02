@@ -833,6 +833,199 @@ NXTEST(posix_applet_exit_commands_refuse_missing_termination_provider) {
         CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
     }
 }
+
+namespace {
+struct AppletWire {
+    uint32_t proxy = 0, self = 0, common = 0, functions = 0, apm = 0, system = 0, session = 0;
+    Reply call(uint32_t handle, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        Buf wire;
+        CHECK_EQ(send_msg(wire, handle, cmif(command, args)), 0u);
+        return reply_of(wire);
+    }
+    uint32_t sub(uint32_t handle, uint32_t command) {
+        const auto reply = call(handle, command);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK(reply.msg.move.size() == 1);
+        return reply.msg.move.size() == 1 ? reply.msg.move[0] : 0;
+    }
+    AppletWire() {
+        fresh();
+        nxrt::services::am_reset();
+        nxrt::services::register_am();
+        nxrt::services::register_power_service();
+        const auto sm = connect("sm:");
+        proxy = sub(get_service(sm, "appletOE"), 0);
+        self = sub(proxy, 1);
+        common = sub(proxy, 0);
+        functions = sub(proxy, 20);
+        apm = get_service(sm, "apm");
+        system = get_service(sm, "apm:sys");
+        session = sub(apm, 0);
+    }
+    ~AppletWire() { nxrt::services::am_reset(); }
+    std::vector<uint32_t> messages() {
+        std::vector<uint32_t> result;
+        for (unsigned n = 0; n < 32; ++n) {
+            const auto reply = call(common, 1);
+            if (result_of(reply) == 0x680) return result;
+            CHECK_EQ(result_of(reply), 0u);
+            result.push_back(at32(reply.msg.raw, 16));
+        }
+        CHECK_MSG(false, "applet message queue failed to drain");
+        return result;
+    }
+};
+}
+
+NXTEST(posix_performance_requests_are_shared_observable_and_restore_base_profiles) {
+    AppletWire a;
+    nxrt::services::amctl::set_docked(false);
+    auto value = [&](uint32_t h, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        const auto reply = a.call(h, command, args);
+        CHECK_EQ(result_of(reply), 0u);
+        return at32(reply.msg.raw, 16);
+    };
+    auto success = [&](uint32_t h, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        CHECK_EQ(result_of(a.call(h, command, args)), 0u);
+    };
+    success(a.session, 0, pack(uint32_t{0}, uint32_t{0x20005}));
+    success(a.session, 0, pack(uint32_t{1}, uint32_t{0x10001}));
+    CHECK_EQ(value(a.common, 91), 0x20005u);
+    CHECK_EQ(value(a.system, 7), 0x20005u);
+    success(a.common, 66, pack(uint32_t{1}));
+    CHECK_EQ(value(a.common, 6), 0u); // CPU boost does not change Normal/Boost operation mode.
+    CHECK_EQ(value(a.common, 91), 0x9222000au);
+    CHECK_EQ(value(a.system, 7), 0x9222000au);
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{0})), 0x9222000au);
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x92220009u);
+    success(a.system, 6, pack(uint32_t{2}));
+    CHECK_EQ(value(a.common, 91), 0x9222000cu);
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x9222000bu);
+    CHECK_EQ(result_of(a.call(a.common, 66, pack(uint32_t{2}))), nxrt::kernel::kInvalidCombination);
+    const auto common = nxrt::kernel::handle_as<nxrt::ipc::KSession>(a.common);
+    REQUIRE(common && common->svc);
+    Request truncated;
+    truncated.cmd = 66;
+    Response output;
+    CHECK_EQ(common->svc->handle(truncated, output), nxrt::kernel::kInvalidCombination);
+    CHECK_EQ(value(a.system, 7), 0x9222000cu);
+    success(a.common, 67);
+    CHECK_EQ(value(a.common, 91), 0x20005u);
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x10001u);
+    CHECK_EQ(result_of(a.call(a.session, 0, pack(uint32_t{0}, uint32_t{0xdeadbeef}))), 0x294u);
+    CHECK_EQ(result_of(a.call(a.session, 0, pack(uint32_t{0}))), 0x294u);
+    CHECK_EQ(result_of(a.call(a.session, 1, pack(uint32_t{2}))), 0x294u);
+    CHECK_EQ(result_of(a.call(a.system, 6, pack(uint32_t{3}))), 0x294u);
+    CHECK_EQ(value(a.system, 7), 0x20005u);
+    success(a.session, 2, pack(uint8_t{1}));
+    CHECK_EQ(value(a.apm, 6) & 0xffu, 1u);
+    CHECK_EQ(result_of(a.call(a.session, 2, pack(uint8_t{2}))), 0x294u);
+    CHECK_EQ(value(a.apm, 6) & 0xffu, 1u);
+    success(a.system, 0, pack(uint32_t{1}));
+    CHECK_EQ(value(a.common, 6), 1u);
+    CHECK_EQ(value(a.apm, 1), 1u);
+    CHECK_EQ(value(a.system, 7), 0x10001u);
+    CHECK(!nxrt::services::amctl::application_running());
+    success(a.functions, 40);
+    CHECK(nxrt::services::amctl::application_running());
+    nxrt::services::am_reset();
+    CHECK(!nxrt::services::amctl::application_running());
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{0})), 0x20003u);
+    CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x20004u);
+    CHECK_EQ(value(a.apm, 6) & 0xffu, 0u);
+    CHECK(!nxrt::ipc::has_service("psm"));
+}
+
+NXTEST(posix_performance_notifications_and_events_follow_actual_transitions) {
+    AppletWire a;
+    nxrt::services::amctl::set_docked(false);
+    auto success = [&](uint32_t h, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        const auto reply = a.call(h, command, args);
+        CHECK_EQ(result_of(reply), 0u);
+        return reply;
+    };
+    auto event = [&](const Reply& reply) {
+        CHECK(reply.msg.copy.size() == 1);
+        return reply.msg.copy.empty() ? std::shared_ptr<nxrt::kernel::KEvent>{} :
+            nxrt::kernel::handle_as<nxrt::kernel::KEvent>(reply.msg.copy[0]);
+    };
+    auto resolution = event(success(a.common, 61));
+    REQUIRE(resolution);
+    resolution->state->signaled = false;
+    a.messages();
+    success(a.self, 11, pack(uint8_t{1}));
+    success(a.self, 12, pack(uint8_t{1}));
+    CHECK_EQ(result_of(a.call(a.common, 90, pack(uint8_t{1}))), nxrt::kernel::kNotImplemented);
+    success(a.common, 66, pack(uint32_t{1}));
+    CHECK(a.messages().empty());
+    success(a.common, 66, pack(uint32_t{1}));
+    CHECK(a.messages().empty());
+    CHECK_EQ(result_of(a.call(a.common, 90, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+    success(a.common, 67);
+    CHECK(a.messages().empty());
+    success(a.common, 90, pack(uint8_t{0}));
+    success(a.common, 66, pack(uint32_t{1}));
+    CHECK(a.messages().empty());
+    nxrt::services::amctl::set_docked(true);
+    CHECK(a.messages() == std::vector<uint32_t>({30, 31}));
+    CHECK(resolution->signaled());
+    nxrt::services::amctl::set_docked(true);
+    CHECK(a.messages().empty());
+    CHECK_EQ(result_of(a.call(a.self, 11, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+    const auto self = nxrt::kernel::handle_as<nxrt::ipc::KSession>(a.self);
+    REQUIRE(self && self->svc);
+    Request truncated;
+    truncated.cmd = 12;
+    Response output;
+    CHECK_EQ(self->svc->handle(truncated, output), nxrt::kernel::kInvalidCombination);
+    nxrt::services::amctl::set_docked(false);
+    CHECK(a.messages() == std::vector<uint32_t>({30, 31}));
+    success(a.system, 0, pack(uint32_t{1}));
+    CHECK(a.messages() == std::vector<uint32_t>({31}));
+    success(a.system, 0, pack(uint32_t{1}));
+    CHECK(a.messages().empty());
+    nxrt::services::amctl::set_docked(true);
+    CHECK(a.messages() == std::vector<uint32_t>({30}));
+    success(a.self, 11, pack(uint8_t{0}));
+    success(a.self, 12, pack(uint8_t{0}));
+    nxrt::services::amctl::set_docked(false);
+    CHECK(a.messages().empty());
+    success(a.common, 130);
+    success(a.common, 130);
+    CHECK(a.messages() == std::vector<uint32_t>({95}));
+}
+
+NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_changes) {
+    AppletWire a;
+    const auto scaling = a.sub(a.proxy, 60);
+    const auto count = nxrt::kernel::handle_count();
+    auto refused = [&](uint32_t h, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        const auto reply = a.call(h, command, args);
+        CHECK_EQ(result_of(reply), nxrt::kernel::kNotImplemented);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+        CHECK_EQ(nxrt::kernel::handle_count(), count);
+    };
+    for (uint32_t command : {10u, 13u, 30u, 31u, 32u, 51u, 53u, 54u, 63u, 110u, 1000u, 1001u})
+        refused(a.common, command);
+    for (uint32_t command : {40u, 44u, 1000u, 2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
+        refused(a.self, command);
+    for (uint32_t command : {25u, 26u, 37u, 50u, 66u, 100u, 130u, 140u, 141u, 150u, 151u, 160u, 210u})
+        refused(a.functions, command);
+    for (uint32_t command : {1u, 2u, 3u, 4u, 5u}) refused(a.system, command);
+    refused(a.system, 1, pack(uint32_t{1}));
+    refused(a.proxy, 40);
+    refused(scaling, 1050);
+    refused(a.self, 10, pack(uint32_t{1}));
+    refused(a.self, 62, pack(uint32_t{1}));
+    refused(a.self, 68, pack(uint8_t{1}));
+    refused(a.self, 100, pack(uint8_t{1}));
+    CHECK_EQ(result_of(a.call(a.self, 10, pack(uint32_t{2}))), 0u);
+    CHECK_EQ(result_of(a.call(a.self, 62, pack(uint32_t{0}))), 0u);
+    CHECK_EQ(result_of(a.call(a.self, 68, pack(uint8_t{0}))), 0u);
+    CHECK_EQ(at32(a.call(a.self, 63).msg.raw, 16), 0u);
+    CHECK_EQ(at32(a.call(a.self, 69).msg.raw, 16) & 0xffu, 0u);
+    CHECK_EQ(at32(a.call(a.functions, 65).msg.raw, 16) & 0xffu, 0u);
+}
 #endif
 
 NXTEST(sm_register_client_replies_ok) {

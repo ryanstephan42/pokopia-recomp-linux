@@ -30,6 +30,18 @@ uint32_t set_out_of_focus_suspending(bool enabled);
 bool docked();
 bool in_focus();
 #ifndef _WIN32
+// Requested virtual performance profiles only; never measured Android clock rates.
+struct PerformanceSnapshot {
+    uint32_t mode, cpu_boost_mode;
+    uint32_t configuration[2];
+    bool cpu_overclock_enabled;
+};
+PerformanceSnapshot performance_snapshot();
+uint32_t set_cpu_boost_mode(uint32_t mode);
+uint32_t set_performance_mode(uint32_t mode);
+uint32_t set_performance_configuration(uint32_t mode, uint32_t configuration);
+void set_cpu_overclock_enabled(bool enabled);
+bool application_running();
 // Exit controller only: queue AppletMessage_ExitRequest (4), not termination itself.
 void notify_exit_request();
 // Last SetTerminateResult value for the embedding's guest-termination reporting.

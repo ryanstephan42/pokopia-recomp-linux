@@ -53,6 +53,7 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/fs.cpp"
   "${runtime}/src/services/fs_romfs.cpp"
   "${runtime}/src/services/network.cpp"
+  "${runtime}/src/services/power.cpp"
   "${runtime}/src/services/random.cpp"
   "${runtime}/src/services/time.cpp"
   "${runtime}/src/services/timezone.cpp")

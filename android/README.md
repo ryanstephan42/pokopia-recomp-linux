@@ -60,6 +60,35 @@ guest threads or promise a final Java callback before forced termination.
 Ordinary Activity recreation/destruction is not treated as an exit request.
 Android force-stop and low-memory kills remain non-interceptable.
 
+POSIX AM and opt-in `register_power_service()` share requested performance
+state. AM CPU boost accepts Normal/FastLoad (0/1); APM system control also
+accepts Type2 (2). FastLoad selects virtual docked/handheld configurations
+`0x92220009`/`0x9222000a`, Type2 selects `0x9222000b`/`0x9222000c`, and cancel
+restores the retained per-mode base profiles. AM current-configuration and
+APM per-mode/current getters use the same effective state. Mode, profile and
+overclock-request setters validate and retain their inputs; these are virtual
+requested settings, **not Android clock changes or measured performance**.
+There is no Android PerformanceHint integration or battery/PSM provider.
+The [public libnx APM declarations](https://github.com/switchbrew/libnx/blob/master/nx/include/switch/services/apm.h)
+and [performance configuration table](https://switchbrew.org/wiki/APM_services)
+describe the boost values and profiles; the effective-profile override is this
+backend's explicit virtual policy, not hardware telemetry.
+
+Operation/performance-mode subscriptions emit messages 30/31 only on actual
+transitions; repeated docking does not duplicate them. The default-resolution
+event signals when that virtual resolution changes. Startup-logo message 95
+is queued once after subscription (there is no host startup logo), and
+`NotifyRunning` retains the application-running state. Missing producers
+remain named failures: enabling configuration-change notifications, APM
+performance events, host sleep/button arbitration, capture/VI/VR, save
+extension, identity and external notification events are not simulated with
+inert handles or success-only setters. Disabling an unavailable subscription
+or capture control can succeed when it is already disabled. Configuration
+notification delivery is not assigned a guessed message ID: 32 is CEC standby,
+not performance configuration. Switch 2 `IPerformanceFunctions` acquisition
+also fails explicitly until its protocol is implemented. This is a bounded
+applet/performance batch, not exhaustive SDK interface coverage.
+
 `GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
 NVN renderer does not implement the console GraphicsSupervisor protocol.
 A host-SDK adapter must preserve allocator callbacks and establish its actual

@@ -35,9 +35,11 @@ void register_aoc_service();
 void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.
 void register_csrng_service();
+#ifndef _WIN32
+// Requested performance metadata shared with AM; no PSM/battery or host clock control.
+void register_power_service();
 // POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
 // 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
-#ifndef _WIN32
 bool register_error_context_service(const std::string& directory);
 // Read-only production time:u, using host UTC/monotonic clocks and explicit UTC rules.
 // Other configured zones fail registration; no firmware timezone database is loaded.
