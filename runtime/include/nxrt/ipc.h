@@ -97,10 +97,10 @@ public:
 using ServiceFactory = std::function<std::shared_ptr<Service>()>;
 void register_service(const std::string& name, ServiceFactory f);   // replaces an earlier registration of the same name
 bool has_service(const std::string& name);                           // a real (non-stub) registration exists
-// Instantiates the service for `name`; an unregistered name yields a StubService (logged once per name). "sm:" is built in.
+// Instantiates a registered service. Missing names log once: POSIX returns null; Windows retains its legacy StubService.
 std::shared_ptr<Service> make_service(const std::string& name);
 std::vector<std::string> service_names();                            // registered real services
-std::vector<std::string> stub_names_requested();                     // names that were asked for and answered by a stub
+std::vector<std::string> stub_names_requested();                     // unavailable names requested (legacy API name; POSIX refuses them)
 void registry_reset();                                               // tests: forget registrations and counters, keep the built-in sm:
 
 // The service manager as an object (also reachable through connect_named_port("sm:")).
@@ -122,7 +122,7 @@ struct KSession : kernel::KObject {
     ~KSession() override;                             // calls svc->on_close() when this was the last reference
 };
 
-// svcConnectToNamedPort: "sm:" gives the service manager; any other registered/stub name its service. Result code; handle in *out.
+// svcConnectToNamedPort: "sm:" or a registered service. POSIX refuses missing/placeholder providers without a handle.
 uint32_t connect_named_port(const char* name, uint32_t* out_handle);
 uint32_t create_session_handle(std::shared_ptr<Service> svc);        // new KSession handle for a service object (used by sm GetServiceHandle)
 // svcSendSyncRequest / ...WithUserBuffer: reads the request message (`msg_size` bytes at msg_addr; 0x100 for the TLS buffer), runs it,

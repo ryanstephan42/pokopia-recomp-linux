@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <filesystem>
@@ -151,7 +152,9 @@ uint64_t at64(const std::vector<uint8_t>& v, size_t off) {
 // CMIF result of a non-domain reply (SFCO at +0) or of a domain reply (SFCO at +16).
 uint32_t result_of(const Reply& r, size_t sfco_at = 0) { return at32(r.msg.raw, sfco_at + 8); }
 
+#ifdef _WIN32
 bool contains(const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); }
+#endif
 
 uint32_t connect(const char* name) {
     uint32_t h = 0;
@@ -722,6 +725,7 @@ NXTEST(sm_register_client_replies_ok) {
     CHECK_EQ(result_of(r), 0u);
 }
 
+#ifdef _WIN32
 NXTEST(sm_unregistered_service_is_a_stub) {
     fresh();
     const uint32_t sm = connect("sm:");
@@ -739,6 +743,27 @@ NXTEST(sm_unregistered_service_is_a_stub) {
     }
     CHECK_MSG(found, "service_stats does not count one unhandled command 3 for set:sys");
 }
+#else
+NXTEST(sm_refuses_missing_failed_or_placeholder_providers_without_handles) {
+    fresh();
+    nxrt::ipc::register_service("stub:svc", [] { return std::make_shared<StubService>("stub:svc"); });
+    nxrt::ipc::register_service("null:svc", [] { return std::shared_ptr<Service>{}; });
+    const auto sm = connect("sm:");
+    const auto handles = nxrt::kernel::handle_count();
+    for (const auto& entry : {std::pair{"set:sys", nxrt::kernel::make_result(21, 2)},
+                             std::pair{"stub:svc", nxrt::kernel::kNotImplemented},
+                             std::pair{"null:svc", nxrt::kernel::kOutOfResource}}) {
+        char name[8] = {};
+        std::strncpy(name, entry.first, 8);
+        Buf wire;
+        CHECK_EQ(send_msg(wire, sm, cmif(1, std::vector<uint8_t>(name, name + 8))), 0u);
+        const auto reply = reply_of(wire);
+        CHECK_EQ(result_of(reply), entry.second);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+        CHECK_EQ(nxrt::kernel::handle_count(), handles);
+    }
+}
+#endif
 
 NXTEST(registered_service_add_returns_sum_and_constant) {
     fresh();
@@ -1147,13 +1172,16 @@ NXTEST(svc_connect_and_send_sync_request) {
 
 NXTEST(connect_name_rules_truncate_and_reject_empty) {
     fresh();
+    nxrt::ipc::register_service("abcdefghijkl", [] { return make_obj_service(); });
     nxrt::svc_init();
     ::Ctx c{};
     c.x[1] = reinterpret_cast<uint64_t>("abcdefghijklmnop");
     nxrt::svc_dispatch(&c, 0x1F);
     CHECK_EQ(c.x[0], 0u);
     CHECK(c.x[1] != 0);
-    CHECK_MSG(contains(nxrt::ipc::stub_names_requested(), "abcdefghijkl"), "name not truncated at 12 characters");
+    const auto session = nxrt::kernel::handle_as<nxrt::ipc::KSession>(static_cast<uint32_t>(c.x[1]));
+    REQUIRE(session != nullptr);
+    CHECK_EQ(session->svc->name(), std::string("test:obj"));
     c.x[1] = reinterpret_cast<uint64_t>("");
     nxrt::svc_dispatch(&c, 0x1F);
     CHECK_EQ(c.x[0], 0xCC01u);
@@ -1229,10 +1257,19 @@ NXTEST(service_stats_and_summary_count_requests) {
     CHECK_MSG(s.find("test:svc: 4 requests, 1 unhandled") != std::string::npos, "summary: " + s);
 }
 
-NXTEST(stub_name_is_recorded_once) {
+NXTEST(unavailable_name_is_recorded_once) {
     fresh();
+#ifdef _WIN32
     connect("foo:bar");
     connect("foo:bar");
+#else
+    const auto handles = nxrt::kernel::handle_count();
+    uint32_t handle = 0xDEAD;
+    CHECK_EQ(nxrt::ipc::connect_named_port("foo:bar", &handle), nxrt::kernel::kNotFound);
+    CHECK_EQ(nxrt::ipc::connect_named_port("foo:bar", &handle), nxrt::kernel::kNotFound);
+    CHECK_EQ(handle, 0xDEADu);
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
+#endif
     int n = 0;
     for (const std::string& s : nxrt::ipc::stub_names_requested()) n += s == "foo:bar";
     CHECK_EQ(n, 1);

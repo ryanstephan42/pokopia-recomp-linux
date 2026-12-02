@@ -34,6 +34,10 @@ This does not implement process exit or publish/upload diagnostics.
 exists. The legacy Windows stub session is not an Android GPU implementation.
 Enabling only the Windows graphics-boot stand-ins without the actual host NVN
 renderer would falsely claim readiness and is not part of this CPU proof.
+More generally, POSIX service acquisition refuses missing or placeholder
+providers instead of returning successful dummy sessions. Failed factories
+report a resource error. `ipc.stub_result=0` cannot turn unsupported commands
+into successful replies; that legacy diagnostic override remains Windows-only.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,

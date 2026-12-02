@@ -288,14 +288,27 @@ uint32_t control(const std::shared_ptr<KSession>& s, const hipc::Message& m, Res
 
 // ---- Service ------------------------------------------------------------------------------------------------------------
 
+namespace detail {
+uint32_t unimplemented_result() {
+    const auto answer = static_cast<uint32_t>(config_get_int("ipc", "stub_result", kernel::kStubService));
+#ifndef _WIN32
+    if (!answer) {
+        NXLOG_W("ipc", "POSIX refuses ipc.stub_result=0: unsupported commands cannot report success");
+        return kernel::kStubService;
+    }
+#endif
+    return answer;
+}
+}  // namespace detail
+
 uint32_t Service::handle(Request& req, Response& rsp) {
     auto it = cmds_.find(req.cmd);
     if (it != cmds_.end()) return it->second.fn(req, rsp);
     // [ipc] stub_result (NXRT_IPC_STUB_RESULT) also answers unknown commands of real services. The default refuses with kStubService
     // (the guest sees a failure at the call that has no answer); 0 is a bring-up probe only: an empty "success" hands the guest zeros
     // and no objects, so the crash comes later and far from its cause. Logged at Warn once per (service, command); the end-of-run
-    // summary has the counts.
-    static const uint32_t answer = static_cast<uint32_t>(config_get_int("ipc", "stub_result", kernel::kStubService));
+    // summary has the counts. POSIX never accepts the zero-result probe.
+    static const uint32_t answer = detail::unimplemented_result();
     if (detail::note_unhandled(*this, req.cmd) == 1)
         NXLOG_W("ipc", "%s cmd %u not implemented (in %zu bytes) -> 0x%x", name_.c_str(), req.cmd, req.in_size, answer);
     return answer;
@@ -332,6 +345,10 @@ std::shared_ptr<Service> make_service(const std::string& name) {
     }
     if (f) {
         if (std::shared_ptr<Service> s = f()) return s;
+#ifndef _WIN32
+        NXLOG_E("ipc", "service '%s' factory failed", name.c_str());
+        return nullptr;
+#endif
     }
     bool first = false;
     {
@@ -342,8 +359,13 @@ std::shared_ptr<Service> make_service(const std::string& name) {
             first = true;
         }
     }
+#ifdef _WIN32
     if (first) NXLOG_W("ipc", "ipc: no implementation for service '%s': using a stub", name.c_str());
     return std::make_shared<StubService>(name);
+#else
+    if (first) NXLOG_W("ipc", "ipc: no implementation for service '%s': refusing acquisition", name.c_str());
+    return nullptr;
+#endif
 }
 
 std::vector<std::string> service_names() {
@@ -399,6 +421,13 @@ uint32_t connect_named_port(const char* name, uint32_t* out_handle) {
     if (!name || !name[0] || !out_handle) return kernel::kInvalidAddress;
     const std::string n(name, strnlen(name, kConnectNameMax));
     std::shared_ptr<Service> svc = n == "sm:" ? make_sm() : make_service(n);
+#ifndef _WIN32
+    if (!svc) return has_service(n) ? kernel::kOutOfResource : kernel::kNotFound;
+    if (svc->is_stub()) {
+        NXLOG_W("ipc", "ConnectToNamedPort(%s): refusing a placeholder service", n.c_str());
+        return kernel::kNotImplemented;
+    }
+#endif
     const uint32_t h = create_session_handle(svc);
     if (!h) return kernel::kOutOfResource;
     *out_handle = h;
