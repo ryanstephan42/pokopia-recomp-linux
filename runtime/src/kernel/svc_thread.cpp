@@ -24,6 +24,8 @@ using namespace kernel;
 
 uint64_t& X(::Ctx* c, int n) { return c->x[n]; }
 
+void svc_get_current_processor_number(::Ctx* c) { X(c, 0) = static_cast<uint32_t>(sched_current_core()); }
+
 void svc_exit_process(::Ctx* c) {
     NXLOG_I("svc", "svcExitProcess from thread %s", current_thread() ? current_thread()->name.c_str() : "?");
     {   // who asked: lr and the x29 frame chain (a game that quits during boot leaves no other trace)
@@ -67,53 +69,10 @@ void svc_get_thread_core_mask(::Ctx* c) {      // w2 handle -> w1 ideal core, x2
     svc_ret(c, kOk);
 }
 
-void svc_get_current_processor_number(::Ctx* c) { X(c, 0) = static_cast<uint32_t>(sched_current_core()); }
-
-void svc_signal_event(::Ctx* c) {              // w0 event handle (writable)
-    auto e = handle_as<KEvent>(static_cast<uint32_t>(X(c, 0)));
-    if (!e) return svc_ret(c, kInvalidHandle);
-    e->state->signaled = true;
-    notify_waitable_changed();
-    svc_ret(c, kOk);
-}
-
-void svc_clear_event(::Ctx* c) {               // w0 event handle
-    auto e = handle_as<KEvent>(static_cast<uint32_t>(X(c, 0)));
-    if (!e) return svc_ret(c, kInvalidHandle);
-    e->state->signaled = false;
-    svc_ret(c, kOk);
-}
-
-void svc_reset_signal(::Ctx* c) {              // w0 readable event handle: InvalidState when it was not signaled
-    auto e = handle_as<KEvent>(static_cast<uint32_t>(X(c, 0)));
-    if (!e) return svc_ret(c, kInvalidHandle);
-    if (!e->state->signaled) return svc_ret(c, kInvalidState);
-    e->state->signaled = false;
-    svc_ret(c, kOk);
-}
-
-void svc_create_event(::Ctx* c) {              // -> w1 write handle, w2 read handle
-    auto st = std::make_shared<EventState>();
-    auto w = std::make_shared<KEvent>(), r = std::make_shared<KEvent>();
-    w->state = r->state = st;
-    w->writable = true;
-    uint32_t hw = handle_add(w), hr = handle_add(r);
-    if (!hw || !hr) {
-        if (hw) handle_close(hw);
-        if (hr) handle_close(hr);
-        return svc_ret(c, kOutOfHandles);
-    }
-    X(c, 1) = hw;
-    X(c, 2) = hr;
-    svc_ret(c, kOk);
-}
-
-void svc_cancel_synchronization(::Ctx* c) { svc_ret(c, cancel_synchronization(static_cast<uint32_t>(X(c, 0)))); }
 void svc_arbitrate_lock(::Ctx* c) { svc_ret(c, arbitrate_lock(static_cast<uint32_t>(X(c, 0)), X(c, 1), static_cast<uint32_t>(X(c, 2)))); }
 void svc_arbitrate_unlock(::Ctx* c) { svc_ret(c, arbitrate_unlock(X(c, 0))); }
 void svc_wait_pwk(::Ctx* c) { svc_ret(c, wait_process_wide_key(X(c, 0), X(c, 1), static_cast<uint32_t>(X(c, 2)), static_cast<int64_t>(X(c, 3)))); }
 void svc_signal_pwk(::Ctx* c) { signal_process_wide_key(X(c, 0), static_cast<int32_t>(X(c, 1))); }   // returns void on Horizon: x0 untouched
-void svc_get_system_tick(::Ctx* c) { X(c, 0) = system_tick(); }
 void svc_wait_for_address(::Ctx* c) { svc_ret(c, wait_for_address(X(c, 0), static_cast<uint32_t>(X(c, 1)), static_cast<int32_t>(X(c, 2)), static_cast<int64_t>(X(c, 3)))); }
 void svc_signal_to_address(::Ctx* c) { svc_ret(c, signal_to_address(X(c, 0), static_cast<uint32_t>(X(c, 1)), static_cast<int32_t>(X(c, 2)), static_cast<int32_t>(X(c, 3)))); }
 void svc_nop_ok(::Ctx* c) { svc_ret(c, kOk); }
@@ -167,15 +126,11 @@ void svc_register_thread_group() {
     svc_register(0x0D, svc_set_thread_priority);
     svc_register(0x0E, svc_get_thread_core_mask);
     svc_register(0x10, svc_get_current_processor_number);
-    svc_register(0x11, svc_signal_event);
-    svc_register(0x12, svc_clear_event);
-    svc_register(0x17, svc_reset_signal);
-    svc_register(0x19, svc_cancel_synchronization);
+    svc_register_sync_group();
     svc_register(0x1A, svc_arbitrate_lock);
     svc_register(0x1B, svc_arbitrate_unlock);
     svc_register(0x1C, svc_wait_pwk);
     svc_register(0x1D, svc_signal_pwk);
-    svc_register(0x1E, svc_get_system_tick);
     svc_register(0x26, svc_break);
     svc_register(0x27, svc_output_debug_string);
     svc_register(0x28, svc_return_from_exception);
@@ -183,7 +138,6 @@ void svc_register_thread_group() {
     svc_register(0x34, svc_wait_for_address);
     svc_register(0x35, svc_signal_to_address);
     svc_register(0x36, svc_nop_void);        // SynchronizePreemptionState
-    svc_register(0x45, svc_create_event);
 }
 
 }  // namespace nxrt

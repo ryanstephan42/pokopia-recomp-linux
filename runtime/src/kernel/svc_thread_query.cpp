@@ -14,10 +14,13 @@ void svc_get_thread_priority(::Ctx* c) {       // w1 handle -> w1 priority
     svc_ret(c, kernel::kOk);
 }
 
+void svc_get_system_tick(::Ctx* c) { c->x[0] = kernel::system_tick(); }
+
 }  // namespace
 
 void svc_register_thread_query_group() {
     svc_register(0x0C, svc_get_thread_priority);
+    svc_register(0x1E, svc_get_system_tick);
 }
 
 }  // namespace nxrt

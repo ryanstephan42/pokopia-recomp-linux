@@ -316,6 +316,34 @@ Reply submit_context(uint32_t handle, uint32_t method, const std::vector<uint8_t
 }
 }
 
+NXTEST(csrng_fills_only_the_requested_output_and_refuses_invalid_memory) {
+    fresh();
+    nxrt::services::register_csrng_service();
+    GuestPage memory;
+    REQUIRE(memory.addr != 0);
+    auto* out = reinterpret_cast<uint8_t*>(memory.addr);
+    std::memset(out, 0xa5, 0x1000);
+    const auto service = get_service(connect("sm:"), "csrng");
+    Buf wire;
+    CHECK_EQ(send_msg(wire, service, cmif(0)), 0u);
+    CHECK(result_of(reply_of(wire)) != 0u);
+    auto generate = [&](uint64_t address, uint32_t size) {
+        auto message = cmif(0);
+        message.recv_list_flags = 2;
+        message.recv_list.push_back({address, size});
+        CHECK_EQ(send_msg(wire, service, message), 0u);
+        return result_of(reply_of(wire));
+    };
+    CHECK_EQ(generate(memory.addr, 64), 0u);
+    CHECK(std::any_of(out, out + 64, [](uint8_t byte) { return byte != 0xa5; }));
+    CHECK(std::all_of(out + 64, out + 0x1000, [](uint8_t byte) { return byte == 0xa5; }));
+    CHECK_EQ(generate(0, 0), 0u);
+    CHECK(generate(0, 64) != 0u);
+    CHECK(nxrt::mem::protect(memory.addr, 0x1000, nxrt::mem::Prot::R));
+    CHECK(generate(memory.addr, 64) != 0u);
+    CHECK(nxrt::mem::protect(memory.addr, 0x1000, nxrt::mem::Prot::RW));
+}
+
 NXTEST(romfs_mount_uses_real_domain_storage_and_rejects_writes_or_invalid_reads) {
     fresh();
     ContextDirectory directory;

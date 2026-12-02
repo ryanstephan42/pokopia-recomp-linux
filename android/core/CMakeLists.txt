@@ -35,6 +35,7 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/kernel/svc_info.cpp"
   "${runtime}/src/kernel/svc_thread_query.cpp"
   "${runtime}/src/kernel/svc_thread_core.cpp"
+  "${runtime}/src/kernel/svc_sync.cpp"
   "${runtime}/src/kernel/svc_ipc.cpp"
   "${runtime}/src/ipc/hipc.cpp"
   "${runtime}/src/ipc/ipc.cpp"
@@ -51,6 +52,7 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/fs.cpp"
   "${runtime}/src/services/fs_romfs.cpp"
   "${runtime}/src/services/network.cpp"
+  "${runtime}/src/services/random.cpp"
   "${runtime}/src/services/time.cpp"
   "${runtime}/src/services/timezone.cpp")
 target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)

@@ -33,6 +33,8 @@ void register_am();
 void register_aoc_service();
 // Registers only the pctl factory aliases, not unrelated offline network services.
 void register_parental_control_service();
+// Registers only the production random service, backed by the host CSPRNG.
+void register_csrng_service();
 // POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
 // 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
 #ifndef _WIN32

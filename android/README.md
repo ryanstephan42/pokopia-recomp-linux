@@ -38,6 +38,18 @@ More generally, POSIX service acquisition refuses missing or placeholder
 providers instead of returning successful dummy sessions. Failed factories
 report a resource error. `ipc.stub_result=0` cannot turn unsupported commands
 into successful replies; that legacy diagnostic override remains Windows-only.
+The portable `csrng` service uses actual host-kernel randomness on POSIX,
+including Android API26, and reports invalid output memory or entropy-source
+failures rather than substituting a seeded or zero stream. Windows retains
+its existing BCrypt/test-replay path.
+The portable event SVC group supports genuine paired-event creation, writable
+signaling, clearing, atomic readable reset and synchronization cancellation.
+Allocation failures do not strand the handle-table lock or leak a half-pair.
+The system-tick query uses the existing production clock. The current-processor
+query lacks a POSIX scheduler provider. Mutex/process-key/address-arbitration SVCs remain unavailable
+until their guest-memory/owner validation and overflow handling are safe;
+compiling the underlying kernel code is not proof those entrypoints can be
+blindly registered.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,

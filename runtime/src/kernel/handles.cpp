@@ -3,10 +3,13 @@
 #include "host_sync.h"
 
 #include <functional>
+#include <mutex>
+#include <new>
 #include <unordered_map>
 
 #include "nxrt/gauge.h"
 #include "nxrt/kernel.h"
+#include "nxrt/log.h"
 
 namespace nxrt::kernel {
 namespace {
@@ -16,16 +19,20 @@ uint32_t g_next = 0x10000;
 }  // namespace
 
 uint32_t handle_add(std::shared_ptr<KObject> o) {
-    g_lock.lock();
-    uint32_t h = 0;
-    if (g_handles.size() < 0x3000) {          // Horizon's per-process handle table holds 0x400..0x3000 entries
-        h = g_next;
-        g_next += 1;
-        if (g_next >= 0x40000000) g_next = 0x10000;
-        g_handles[h] = std::move(o);
+    try {
+        std::lock_guard lock(g_lock);
+        uint32_t h = 0;
+        if (g_handles.size() < 0x3000) {          // Horizon's per-process handle table holds 0x400..0x3000 entries
+            h = g_next;
+            g_next += 1;
+            if (g_next >= 0x40000000) g_next = 0x10000;
+            g_handles[h] = std::move(o);
+        }
+        return h;
+    } catch (const std::bad_alloc&) {
+        NXLOG_E("kernel", "handle_add: handle-table allocation failed");
+        return 0;
     }
-    g_lock.unlock();
-    return h;
 }
 
 std::shared_ptr<KObject> handle_get(uint32_t h) {
