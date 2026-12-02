@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.25)
+project(nxrt_posix_core_tests LANGUAGES CXX)
+add_subdirectory(.. runtime-core)
+set(tests "${CMAKE_CURRENT_LIST_DIR}/../../../runtime/tests")
+add_executable(nxrt_posix_core_tests
+  "${tests}/test_main.cpp"
+  "${tests}/test_hooks.cpp"
+  "${tests}/test_eh.cpp"
+  "${tests}/test_eh_abi3.cpp"
+  "${tests}/test_eh_typeinfo.cpp")
+target_link_libraries(nxrt_posix_core_tests PRIVATE nxrt_android_core)
+target_compile_definitions(nxrt_posix_core_tests PRIVATE NXRT_TEST_ASSET_FREE)
+target_compile_options(nxrt_posix_core_tests PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
+enable_testing()
+foreach(group hooks eh eh_abi3 eh_typeinfo)
+  add_test(NAME "${group}" COMMAND nxrt_posix_core_tests "${group}")
+  set_tests_properties("${group}" PROPERTIES TIMEOUT 30)
+endforeach()

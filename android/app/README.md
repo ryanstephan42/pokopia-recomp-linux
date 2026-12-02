@@ -232,3 +232,27 @@ This NSO has **no dynamic imports/relocations or SDK initialization**. Guest cod
 test field; there is no invented NSO PT_TLS template. It does not execute commercial rtld relocation/callbacks,
 SDK TLS startup, guest EH, OS IPC routing or additional SVCs. The separate real-game offline inventory/archive is
 not an input to this APK and must never be embedded or published.
+
+## Shared-core hook and guest-EH support
+
+The shared Android core now includes the real hook registry and complete existing guest unwind/typeinfo/catch-call
+providers. POSIX termination flushes diagnostics and exits immediately with status 134; the Windows termination
+path is unchanged. Diagnostic string lifetimes finish before catch-frame longjmp. This does not turn the synthetic
+NSO above into an EH/SDK or game-bootstrap fixture.
+
+The existing asset-free hook/EH tests can be run directly against this core, without discovering project/game paths:
+
+```sh
+cmake -S android/core/tests -B android/build/core-eh-host -G Ninja
+cmake --build android/build/core-eh-host -j 2
+ctest --test-dir android/build/core-eh-host --output-on-failure
+```
+
+For Android ARM64, configure the same source with the existing NDK toolchain, `ANDROID_ABI=arm64-v8a`,
+`ANDROID_PLATFORM=android-26` and `CMAKE_EXE_LINKER_FLAGS=-static`, then run
+`qemu-aarch64-static android/build/core-eh-ndk/nxrt_posix_core_tests --all`.
+All 52 cases pass on host and Android Bionic/QEMU: real guest catch/cleanup/register restoration, ABI3 imported
+types/specifications, hook chains/concurrency, thread-local catch frames, dispatch bookkeeping and POSIX exit status.
+Header autodetection/what() fixtures use actual guest-owned memory rather than arbitrary host allocations.
+QEMU is not Android app/SELinux or native-phone EH evidence. Forced unwind/thread cancellation remains unsupported;
+guest longjmp must not skip nontrivial host C++ automatic-object lifetimes in HLE callbacks.
