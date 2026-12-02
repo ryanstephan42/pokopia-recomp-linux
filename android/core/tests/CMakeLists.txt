@@ -9,11 +9,12 @@ add_executable(nxrt_posix_core_tests
   "${tests}/test_eh.cpp"
   "${tests}/test_eh_abi3.cpp"
   "${tests}/test_eh_typeinfo.cpp")
+target_sources(nxrt_posix_core_tests PRIVATE "${tests}/test_svc_thread_query.cpp")
 target_link_libraries(nxrt_posix_core_tests PRIVATE nxrt_android_core)
 target_compile_definitions(nxrt_posix_core_tests PRIVATE NXRT_TEST_ASSET_FREE)
 target_compile_options(nxrt_posix_core_tests PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
 enable_testing()
-foreach(group hooks eh eh_abi3 eh_typeinfo)
+foreach(group hooks eh eh_abi3 eh_typeinfo svc_thread_query)
   add_test(NAME "${group}" COMMAND nxrt_posix_core_tests "${group}")
   set_tests_properties("${group}" PROPERTIES TIMEOUT 30)
 endforeach()

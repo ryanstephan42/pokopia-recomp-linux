@@ -73,13 +73,6 @@ void svc_sleep_thread(::Ctx* c) {              // x0 ns (0, -1, -2 = yield varia
     else yield_host();
 }
 
-void svc_get_thread_priority(::Ctx* c) {       // w1 handle -> w1 priority
-    auto t = handle_as<KThread>(static_cast<uint32_t>(X(c, 1)));
-    if (!t) return svc_ret(c, kInvalidHandle);
-    X(c, 1) = static_cast<uint32_t>(t->prio);
-    svc_ret(c, kOk);
-}
-
 void svc_set_thread_priority(::Ctx* c) {       // w0 handle, w1 priority
     auto t = handle_as<KThread>(static_cast<uint32_t>(X(c, 0)));
     if (!t) return svc_ret(c, kInvalidHandle);
@@ -241,7 +234,7 @@ void svc_register_thread_group() {
     svc_register(0x09, svc_start_thread);
     svc_register(0x0A, svc_exit_thread);
     svc_register(0x0B, svc_sleep_thread);
-    svc_register(0x0C, svc_get_thread_priority);
+    svc_register_thread_query_group();
     svc_register(0x0D, svc_set_thread_priority);
     svc_register(0x0E, svc_get_thread_core_mask);
     svc_register(0x0F, svc_set_thread_core_mask);

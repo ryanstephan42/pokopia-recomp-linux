@@ -79,7 +79,9 @@ Generic gauges are extracted from the Windows frame/soak sampler rather than rep
 Segment-protection errors now propagate out of loader linking instead of publishing a usable module; the host regression
 forces an actual protection failure to cover this path.
 
-POSIX registers only SetHeapSize, QueryMemory and GetInfo. Other SVCs log/count an unknown call and return
+POSIX registers SetHeapSize, QueryMemory, GetInfo and GetThreadPriority. The shared production priority query
+resolves actual KThread metadata, including the adopted caller's pseudo handle; it does not claim console host
+scheduling or priority changes. Other SVCs log/count an unknown call and return
 `kNotImplemented`, not success. GetInfo title-profile and CPU-accounting dependencies explicitly return
 `kNotImplemented`; Windows profiling/test-tool hooks are not ported. Unmodeled system-register accesses,
 unresolved HLE imports and guest traps still fail explicitly.

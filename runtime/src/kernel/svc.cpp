@@ -142,7 +142,8 @@ void svc_init() {
         svc_register_thread_group();
         svc_register_ipc_group();
 #else
-        NXLOG_W("svc", "POSIX core: memory/bootstrap subset only; thread/IPC SVCs and Windows profiler/test-tool hooks unavailable");
+        svc_register_thread_query_group();
+        NXLOG_W("svc", "POSIX core: memory/bootstrap and GetThreadPriority only; other thread/IPC SVCs and Windows profiler/test-tool hooks unavailable");
 #endif
         size_t n = 0;
         for (auto* h : g_handlers) n += h != nullptr;
