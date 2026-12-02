@@ -98,6 +98,20 @@ guest GPU resources across Activity/surface loss.
 recent acquire/submit/present outcome. Failed submission never proceeds to
 presentation or waits on its unsignalled fence on a later frame.
 
+`Device::on_device_lost(callback)` returns an opaque `DeviceLossSubscription`.
+Retain it while observing that Device; `device_lost()` exposes the sticky loss
+snapshot. A late subscriber is notified immediately. Only an observed
+`VK_ERROR_DEVICE_LOST` signals listeners, never surface loss, timeout, allocation
+failure or unsupported-operation diagnostics. Submission/presentation, frame
+fences, NVN timeline waits and Device resource/one-shot/idle paths feed this
+source. Callbacks run outside the subscription lock; submission/presentation
+also releases the queue lock first. Callbacks must not block, throw or call
+Vulkan. Capture owned event state: a callback already in
+flight may finish after token reset. Tokens can outlive their Device, but an
+embedding must revoke acquisitions and deactivate its adapter before Device
+destruction. This source has no guest-kernel dependency; the embedding owns
+guest event delivery and process/reset isolation.
+
 ## Capability boundary
 
 Device creation requires Vulkan 1.3, dynamic rendering, synchronization2,

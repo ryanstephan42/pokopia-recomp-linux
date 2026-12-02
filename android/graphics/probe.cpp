@@ -42,6 +42,8 @@ int main() {
         std::fputs("FAIL: device created without an attached platform surface\n", stderr);
         return 1;
     }
+    nxrt::gfx::DeviceLossSubscription old_subscription;
+    std::shared_ptr<uint32_t> old_notifications;
     for (uint32_t width : {64u, 96u}) {
         if (!nxrt::android_gfx::attach_test_surface(width, 48, &error)) return 1;
         auto device = nxrt::gfx::Device::create(description, &error);
@@ -49,6 +51,17 @@ int main() {
             std::fprintf(stderr, "FAIL: production Vulkan device: %s\n", error.c_str());
             return 1;
         }
+        auto notifications = std::make_shared<uint32_t>(0);
+        auto subscription = device->on_device_lost([notifications] { ++*notifications; });
+        uint32_t removed_notifications = 0;
+        auto removed = device->on_device_lost([&removed_notifications] { ++removed_notifications; });
+        removed.reset();
+        bool callback_saw_lost = false;
+        auto snapshot = device->on_device_lost([&] { callback_saw_lost = device->device_lost(); });
+        for (const VkResult result : {VK_SUCCESS, VK_TIMEOUT, VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
+            if (device->observe_result(result, "injected non-loss result") != result) return 1;
+        }
+        if (device->device_lost() || *notifications || removed_notifications) return 1;
         if (nxrt::android_gfx::detach_window(&error)) {
             std::fputs("FAIL: detached a window with a live Vulkan surface\n", stderr);
             return 1;
@@ -76,6 +89,25 @@ int main() {
         renderer->end_frame();
         vkQueueSubmit2 = submit;
         vkQueuePresentKHR = present;
+        const bool expected_loss = width == 64;
+        if (device->device_lost() != expected_loss || *notifications != (expected_loss ? 1u : 0u) ||
+            callback_saw_lost != expected_loss || removed_notifications) {
+            std::fputs("FAIL: device-loss subscription confused device loss with another result or retained an expired listener\n", stderr);
+            return 1;
+        }
+        if (expected_loss) {
+            auto late_notifications = std::make_shared<uint32_t>(0);
+            const auto late = device->on_device_lost([late_notifications] { ++*late_notifications; });
+            device->observe_result(VK_ERROR_DEVICE_LOST, "duplicate injected loss");
+            if (*notifications != 1 || *late_notifications != 1) {
+                std::fputs("FAIL: loss subscription missed the sticky snapshot or notified twice\n", stderr);
+                return 1;
+            }
+        }
+        if (old_notifications && *old_notifications != 1) {
+            std::fputs("FAIL: a new Device notified the previous Device's subscription\n", stderr);
+            return 1;
+        }
         if (renderer->swapchain_ready() || renderer->stats().presents_succeeded != successful ||
             attempted_presents != (width == 64 ? 0u : 1u)) {
             std::fputs("FAIL: GPU failure produced success/readiness or presented an unsignalled submission\n", stderr);
@@ -89,9 +121,13 @@ int main() {
         }
         if (device->validation_stats().errors) return 1;
         renderer.reset();
+        snapshot.reset();
         device.reset();
+        old_subscription = std::move(subscription);
+        old_notifications = notifications;
         if (!nxrt::android_gfx::detach_window(&error)) return 1;
     }
+    std::puts("PASS: genuine device-loss observation, filtering, unsubscribe, reentrant snapshot, late subscription and Device lifetime isolation");
     nxrt::ft::mark("android.graphics.pass");
     if (nxrt::diag_frame_count() != 4) {
         std::fputs("FAIL: production frame notifications did not count the four verified presents\n", stderr);

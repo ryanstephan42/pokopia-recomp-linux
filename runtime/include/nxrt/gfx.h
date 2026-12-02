@@ -142,6 +142,9 @@ struct DeviceLimitsExt {
     uint32_t max_transform_feedback_buffers = 0;
 };
 
+struct DeviceLossListener;
+using DeviceLossSubscription = std::shared_ptr<const DeviceLossListener>;
+
 class Device {
 public:
     // Creates instance, device and allocator. Returns null and fills *error on failure. Needs platform::init() and a window
@@ -168,6 +171,13 @@ public:
     bool gpu_override_matched() const { return gpu_override_matched_; }
     float timestamp_period_ns() const { return props_.limits.timestampPeriod; }
     bool timestamps_supported() const { return timestamp_valid_bits_ > 0; }
+
+    // Real VK_ERROR_DEVICE_LOST only, sticky for this Device. Late subscribers are notified immediately.
+    // Retain the token to subscribe. Callbacks run outside the subscription lock and must not block, throw or call Vulkan.
+    // An in-flight callback may finish after token reset; capture owned state. Tokens may safely outlive the Device.
+    DeviceLossSubscription on_device_lost(std::function<void()> callback);
+    bool device_lost() const;
+    VkResult observe_result(VkResult result, const char* operation);
 
     // Validation (debug builds, or [gfx] validation). The counters cover everything the layer reported since create/reset.
     bool validation_enabled() const { return validation_; }
@@ -212,6 +222,9 @@ private:
     uint32_t queue_family_ = 0;
     uint32_t timestamp_valid_bits_ = 0;
     std::mutex queue_mutex_;
+    mutable std::mutex loss_mutex_;
+    bool device_lost_ = false;
+    std::vector<std::weak_ptr<const DeviceLossListener>> loss_listeners_;
     VmaAllocator vma_ = nullptr;
     VkPhysicalDeviceProperties props_ = {};
     DeviceFeatures features_;

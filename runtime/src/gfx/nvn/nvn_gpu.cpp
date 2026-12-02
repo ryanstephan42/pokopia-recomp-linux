@@ -125,7 +125,9 @@ std::mutex g_install_mu;
 
 uint64_t read_completed() {
     uint64_t v = 0;
-    if (g && g->timeline) vkGetSemaphoreCounterValue(g->dev->device(), g->timeline, &v);
+    if (g && g->timeline &&
+        g->dev->observe_result(vkGetSemaphoreCounterValue(g->dev->device(), g->timeline, &v), "vkGetSemaphoreCounterValue (NVN)") != VK_SUCCESS)
+        return g->completed.load();
     if (v > g->completed.load()) {
         shadow_retire(v);          // shadow copies: the results of those submissions reach the game's memory before anybody sees them done
         if (v > g->completed.load()) g->completed.store(v);
@@ -152,7 +154,8 @@ void shadow_wait_loop() {
         wi.semaphoreCount = 1;
         wi.pSemaphores = &g->timeline;
         wi.pValues = &s;
-        vkWaitSemaphores(g->dev->device(), &wi, 20ull * 1000 * 1000);
+        const VkResult result = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, 20ull * 1000 * 1000), "vkWaitSemaphores (shadow)");
+        if (result == VK_ERROR_DEVICE_LOST) break;
         read_completed();
     }
 }
@@ -249,7 +252,7 @@ void wait_serial_blocking(uint64_t serial) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &g->timeline;
     wi.pValues = &serial;
-    VkResult r = vkWaitSemaphores(g->dev->device(), &wi, UINT64_MAX);
+    VkResult r = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, UINT64_MAX), "vkWaitSemaphores (NVN blocking)");
     if (r != VK_SUCCESS) NXLOG_E(kTag, "vkWaitSemaphores failed (%d)", static_cast<int>(r));
     read_completed();
 }
@@ -600,15 +603,17 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     si.pCommandBufferInfos = &cbi;
     si.signalSemaphoreInfoCount = unsignalled ? 0 : 1;
     si.pSignalSemaphoreInfos = &sig;
-    VkResult r;
+    VkResult r, idle_result = VK_NOT_READY;
     {
         nxrt::HitchTimer ht(nxrt::kHpRenderSubmit);
         const uint64_t tl = nxrt::hitch_ticks();
         std::lock_guard<std::mutex> lk(g->dev->queue_mutex());
         nxrt::hitch_phase_add(nxrt::kHpRenderLockWait, nxrt::hitch_ticks() - tl);
         r = vkQueueSubmit2(g->dev->queue(), 1, &si, VK_NULL_HANDLE);
-        if (unsignalled && r == VK_SUCCESS) vkQueueWaitIdle(g->dev->queue());   // debug path only: nothing else tells when it is done
+        if (unsignalled && r == VK_SUCCESS) idle_result = vkQueueWaitIdle(g->dev->queue());   // debug path only: nothing else tells when it is done
     }
+    g->dev->observe_result(r, "vkQueueSubmit2 (NVN)");
+    g->dev->observe_result(idle_result, "vkQueueWaitIdle (NVN debug)");
     if (unsignalled) {
         g->recording = 0;
         s.serial = 0;
@@ -620,7 +625,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
         ssi.semaphore = g->timeline;
         ssi.value = serial;
-        vkSignalSemaphore(g->dev->device(), &ssi);
+        g->dev->observe_result(vkSignalSemaphore(g->dev->device(), &ssi), "vkSignalSemaphore (NVN failed submit)");
     }
     s.serial = serial;
     g->submitted = serial;
@@ -750,7 +755,7 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &g->timeline;
     wi.pValues = &serial;
-    const VkResult r = vkWaitSemaphores(g->dev->device(), &wi, timeout_ns);
+    const VkResult r = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, timeout_ns), "vkWaitSemaphores (NVN)");
     read_completed();
     return r == VK_SUCCESS;
 }
@@ -1069,7 +1074,7 @@ void tear_down() {
     gp->qcv.notify_all();
     if (gp->th.joinable()) gp->th.join();
     gfx::Device& d = *gp->dev;
-    vkDeviceWaitIdle(d.device());
+    d.wait_idle();
     for (Slot& s : gp->slots) {
         for (auto& b : s.extra) d.destroy_buffer(b);
         vk_gauge_descriptor_sets().sub(static_cast<int64_t>(s.sets_live));

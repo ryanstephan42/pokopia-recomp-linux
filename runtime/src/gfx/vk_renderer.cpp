@@ -240,7 +240,9 @@ struct Renderer::Impl {
                 wi.semaphoreCount = 1;
                 wi.pSemaphores = &probe_sem;
                 wi.pValues = &v;
-                if (vkWaitSemaphores(vk(), &wi, 50ull * 1000 * 1000) != VK_SUCCESS) continue;
+                const VkResult result = dev->observe_result(vkWaitSemaphores(vk(), &wi, 50ull * 1000 * 1000), "vkWaitSemaphores (latency)");
+                if (result == VK_ERROR_DEVICE_LOST) break;
+                if (result != VK_SUCCESS) continue;
                 const uint64_t t = ft::now_ns();
                 ft::event(z, t, t, static_cast<uint32_t>(probe_ids[v % 256]));
                 ++v;
@@ -664,6 +666,7 @@ Renderer::~Renderer() {
 bool Renderer::begin_frame(FrameInfo* out) {
     Impl& s = *impl_;
     if (s.in_frame) end_frame();   // a forgotten end_frame must not wedge the slot
+    if (s.dev->device_lost()) s.st.last_result = VK_ERROR_DEVICE_LOST;
     if (s.st.last_result < 0 && s.st.last_result != VK_ERROR_OUT_OF_DATE_KHR && s.st.last_result != VK_ERROR_SURFACE_LOST_KHR) {
         NXLOG_E(kTag, "renderer must be recreated after failed GPU operation (%d)", static_cast<int>(s.st.last_result));
         s.st.skipped++;
@@ -692,14 +695,19 @@ bool Renderer::begin_frame(FrameInfo* out) {
     if (s.kind != extras::OutputKind::Sdr8 && extras::hdr_state().metadata_serial != s.md_serial) s.apply_hdr_metadata();   // the game declared new levels
 
     Impl::Slot& slot = s.slots[s.cur_slot];
-    vkWaitForFences(s.vk(), 1, &slot.fence, VK_TRUE, UINT64_MAX);
+    s.st.last_result = s.dev->observe_result(vkWaitForFences(s.vk(), 1, &slot.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences (frame)");
+    if (s.st.last_result != VK_SUCCESS) {
+        NXLOG_E(kTag, "frame fence wait failed (%d)", static_cast<int>(s.st.last_result));
+        s.st.skipped++;
+        return false;
+    }
     s.read_timestamps(slot);
 
     uint32_t idx = 0;
     if (s.headless) {
         idx = static_cast<uint32_t>(s.frame_number % s.targets.size());
     } else {
-        VkResult r = vkAcquireNextImageKHR(s.vk(), s.swapchain, UINT64_MAX, slot.acquire, VK_NULL_HANDLE, &idx);
+        VkResult r = s.dev->observe_result(vkAcquireNextImageKHR(s.vk(), s.swapchain, UINT64_MAX, slot.acquire, VK_NULL_HANDLE, &idx), "vkAcquireNextImageKHR");
         s.st.last_result = r;
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
             NXLOG_W(kTag, "swapchain image acquisition requires surface recovery (%d)", static_cast<int>(r));
@@ -717,11 +725,18 @@ bool Renderer::begin_frame(FrameInfo* out) {
             return false;
         }
     }
-    vkResetFences(s.vk(), 1, &slot.fence);
-    vkResetCommandPool(s.vk(), slot.pool, 0);
+    s.st.last_result = s.dev->observe_result(vkResetFences(s.vk(), 1, &slot.fence), "vkResetFences (frame)");
+    if (s.st.last_result == VK_SUCCESS)
+        s.st.last_result = s.dev->observe_result(vkResetCommandPool(s.vk(), slot.pool, 0), "vkResetCommandPool (frame)");
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(slot.cmd, &bi);
+    if (s.st.last_result == VK_SUCCESS)
+        s.st.last_result = s.dev->observe_result(vkBeginCommandBuffer(slot.cmd, &bi), "vkBeginCommandBuffer (frame)");
+    if (s.st.last_result != VK_SUCCESS) {
+        NXLOG_E(kTag, "frame recording setup failed (%d)", static_cast<int>(s.st.last_result));
+        s.st.skipped++;
+        return false;
+    }
     if (slot.queries) {
         vkCmdResetQueryPool(slot.cmd, slot.queries, 0, 2);
         vkCmdWriteTimestamp2(slot.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, 0);
@@ -820,9 +835,11 @@ void Renderer::end_frame() {
         }
     }
     bool submitted = false;
+    VkResult submit_result = VK_NOT_READY, present_result = VK_NOT_READY;
     {
         std::lock_guard<std::mutex> lk(s.dev->queue_mutex());
         VkResult r = vkQueueSubmit2(s.dev->queue(), 1, &si, slot.fence);
+        submit_result = r;
         s.st.last_result = r;
         submitted = r == VK_SUCCESS;
         if (r != VK_SUCCESS) NXLOG_E(kTag, "vkQueueSubmit2 failed (%d)", static_cast<int>(r));
@@ -841,6 +858,7 @@ void Renderer::end_frame() {
                 pi.pNext = &pid;
             }
             r = vkQueuePresentKHR(s.dev->queue(), &pi);
+            present_result = r;
             s.st.last_result = r;
             s.st.presents++;
             if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) s.st.presents_succeeded++;
@@ -852,6 +870,8 @@ void Renderer::end_frame() {
             }
         }
     }
+    s.dev->observe_result(submit_result, "vkQueueSubmit2 (frame)");
+    s.dev->observe_result(present_result, "vkQueuePresentKHR");
     if (!s.headless && s.latency) s.latency->present_end();
     if (!submitted) {
         if (cap) s.dev->destroy_buffer(cap);
@@ -879,7 +899,18 @@ void Renderer::end_frame() {
     s.cur_slot = (s.cur_slot + 1) % static_cast<uint32_t>(s.slots.size());
 
     if (cap) {
-        vkWaitForFences(s.vk(), 1, &slot.fence, VK_TRUE, UINT64_MAX);
+        const VkResult capture_result = s.dev->observe_result(vkWaitForFences(s.vk(), 1, &slot.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences (capture)");
+        if (capture_result != VK_SUCCESS) {
+            s.st.last_result = capture_result;
+            NXLOG_E(kTag, "capture fence wait failed (%d)", static_cast<int>(s.st.last_result));
+            s.dev->destroy_buffer(cap);
+            if (!s.cap_path.empty()) g_png_writes.fetch_sub(1);
+            s.cap_pending.store(false, std::memory_order_relaxed);
+            s.cap_path.clear();
+            s.cap_out = nullptr;
+            s.cap_w = s.cap_h = nullptr;
+            return;
+        }
         std::vector<uint8_t> raw(static_cast<size_t>(w) * h * bpp);
         s.dev->invalidate_buffer(cap);
         std::memcpy(raw.data(), cap.mapped, raw.size());

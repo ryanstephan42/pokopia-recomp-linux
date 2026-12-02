@@ -739,7 +739,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
 }
 
 Device::~Device() {
-    if (device_) vkDeviceWaitIdle(device_);
+    if (device_) observe_result(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle (destroy)");
     if (impl_) {
         if (impl_->once_fence) { vkDestroyFence(device_, impl_->once_fence, nullptr); vk_gauge_fences().sub(1); }
         if (impl_->once_pool) { vkDestroyCommandPool(device_, impl_->once_pool, nullptr); vk_gauge_command_pools().sub(1); }
@@ -751,6 +751,50 @@ Device::~Device() {
     if (messenger_) vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
     if (instance_) vkDestroyInstance(instance_, nullptr);
     delete impl_;
+}
+
+struct DeviceLossListener {
+    explicit DeviceLossListener(std::function<void()> fn) : notify(std::move(fn)) {}
+    std::function<void()> notify;
+};
+
+DeviceLossSubscription Device::on_device_lost(std::function<void()> callback) {
+    if (!callback) {
+        NXLOG_E(kTag, "cannot subscribe an empty device-loss callback");
+        return {};
+    }
+    auto listener = std::make_shared<const DeviceLossListener>(std::move(callback));
+    bool lost;
+    {
+        std::lock_guard lock(loss_mutex_);
+        lost = device_lost_;
+        if (!lost) {
+            std::erase_if(loss_listeners_, [](const auto& entry) { return entry.expired(); });
+            loss_listeners_.push_back(listener);
+        }
+    }
+    if (lost) listener->notify();
+    return listener;
+}
+
+bool Device::device_lost() const {
+    std::lock_guard lock(loss_mutex_);
+    return device_lost_;
+}
+
+VkResult Device::observe_result(VkResult result, const char* operation) {
+    if (result != VK_ERROR_DEVICE_LOST) return result;
+    std::vector<std::weak_ptr<const DeviceLossListener>> listeners;
+    {
+        std::lock_guard lock(loss_mutex_);
+        if (device_lost_) return result;
+        device_lost_ = true;
+        listeners.swap(loss_listeners_);
+    }
+    NXLOG_E(kTag, "%s reported VK_ERROR_DEVICE_LOST", operation ? operation : "Vulkan operation");
+    for (const auto& entry : listeners)
+        if (const auto listener = entry.lock()) listener->notify();
+    return result;
 }
 
 // ---- validation -------------------------------------------------------------------------------------------------------
@@ -856,7 +900,7 @@ VkResult Device::create_image(const ImageDesc& d, Image* out, std::string* why) 
     Image img;
     VkImage handle = VK_NULL_HANDLE;
     VmaAllocation alloc = nullptr;
-    VkResult r = vmaCreateImage(vma_, &ci, &ai, &handle, &alloc, nullptr);
+    VkResult r = observe_result(vmaCreateImage(vma_, &ci, &ai, &handle, &alloc, nullptr), "vmaCreateImage");
     if (r != VK_SUCCESS) {
         if (why) *why = "vmaCreateImage failed (" + std::to_string(r) + ")";
         return r;
@@ -884,7 +928,7 @@ VkResult Device::create_image(const ImageDesc& d, Image* out, std::string* why) 
         else if (d.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) vi.viewType = d.array_layers > 6 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
         else vi.viewType = d.array_layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
         vi.subresourceRange = {aspect_of(d.format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-        r = vkCreateImageView(device_, &vi, nullptr, &img.view);
+        r = observe_result(vkCreateImageView(device_, &vi, nullptr, &img.view), "vkCreateImageView");
         if (r != VK_SUCCESS) {
             vmaDestroyImage(vma_, handle, alloc);
             vk_gauge_images().sub(1);
@@ -916,7 +960,7 @@ VkResult Device::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memo
     if (use == MemoryUse::Readback) ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     VmaAllocationInfo info = {};
     Buffer b;
-    VkResult r = vmaCreateBuffer(vma_, &bi, &ai, &b.buffer, &b.allocation, &info);
+    VkResult r = observe_result(vmaCreateBuffer(vma_, &bi, &ai, &b.buffer, &b.allocation, &info), "vmaCreateBuffer");
     if (r != VK_SUCCESS) return r;
     vk_gauge_buffers().add(1);
     if (use == MemoryUse::Upload || use == MemoryUse::Readback) {      // S34: where host-visible buffers live (device-local host-visible = resizable BAR, else system memory)
@@ -947,11 +991,11 @@ void Device::destroy_buffer(Buffer& b) {
 }
 
 void Device::flush_buffer(const Buffer& b) {
-    if (b.allocation) vmaFlushAllocation(vma_, b.allocation, 0, VK_WHOLE_SIZE);
+    if (b.allocation) observe_result(vmaFlushAllocation(vma_, b.allocation, 0, VK_WHOLE_SIZE), "vmaFlushAllocation");
 }
 
 void Device::invalidate_buffer(const Buffer& b) {
-    if (b.allocation) vmaInvalidateAllocation(vma_, b.allocation, 0, VK_WHOLE_SIZE);
+    if (b.allocation) observe_result(vmaInvalidateAllocation(vma_, b.allocation, 0, VK_WHOLE_SIZE), "vmaInvalidateAllocation");
 }
 
 // ---- one-shot submit, idle, stats -------------------------------------------------------------------------------------
@@ -962,31 +1006,37 @@ bool Device::submit_once(const std::function<void(VkCommandBuffer)>& fn) {
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (vkAllocateCommandBuffers(device_, &ai, &cmd) != VK_SUCCESS) return false;
+    if (observe_result(vkAllocateCommandBuffers(device_, &ai, &cmd), "vkAllocateCommandBuffers") != VK_SUCCESS) return false;
     vk_gauge_command_buffers().add(1);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
-    fn(cmd);
-    vkEndCommandBuffer(cmd);
+    VkResult result = observe_result(vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer (one-shot)");
+    if (result == VK_SUCCESS) {
+        fn(cmd);
+        result = observe_result(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (one-shot)");
+    }
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    bool ok;
-    {
+    if (result == VK_SUCCESS) {
         std::lock_guard<std::mutex> ql(queue_mutex_);
-        ok = vkQueueSubmit(queue_, 1, &si, impl_->once_fence) == VK_SUCCESS;
+        result = vkQueueSubmit(queue_, 1, &si, impl_->once_fence);
     }
-    if (ok) ok = vkWaitForFences(device_, 1, &impl_->once_fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-    vkResetFences(device_, 1, &impl_->once_fence);
+    bool ok = observe_result(result, "vkQueueSubmit (one-shot)") == VK_SUCCESS;
+    if (ok) ok = observe_result(vkWaitForFences(device_, 1, &impl_->once_fence, VK_TRUE, UINT64_MAX), "vkWaitForFences (one-shot)") == VK_SUCCESS;
+    if (observe_result(vkResetFences(device_, 1, &impl_->once_fence), "vkResetFences (one-shot)") != VK_SUCCESS) ok = false;
     vkFreeCommandBuffers(device_, impl_->once_pool, 1, &cmd);
     vk_gauge_command_buffers().sub(1);
     return ok;
 }
 
 void Device::wait_idle() {
-    std::lock_guard<std::mutex> ql(queue_mutex_);
-    vkDeviceWaitIdle(device_);
+    VkResult result;
+    {
+        std::lock_guard<std::mutex> ql(queue_mutex_);
+        result = vkDeviceWaitIdle(device_);
+    }
+    observe_result(result, "vkDeviceWaitIdle");
 }
 
 Device::MemoryStats Device::memory_stats() {
