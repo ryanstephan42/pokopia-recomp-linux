@@ -8,6 +8,14 @@ IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
 The memory target implements the real `nxrt::mem` API using Android/Linux virtual memory.
 
+The [production NVN/Vulkan target](graphics/README.md) also builds the real
+guest entrypoints, command replay, pipelines and native-window presentation.
+Its asset-free proof exercises actual clear/readback, buffer shadow-copy
+writeback, event atomics and presentation; it is not a game-startup proof.
+Device queries are capped to measured, enabled capabilities and implemented
+replay limits. Missing POSIX entrypoints fail closed, but registration alone
+does not prove every operation in a registered function is supported.
+
 The opt-in production core also exposes the existing parental-control factory
 aliases with process-local initialization, not accepted-and-ignored policy
 controls. `register_time_user_service()` registers only read-only `time:u`,
@@ -30,10 +38,12 @@ It is a configured result, not an immediate exit request or evidence of failure.
 Unset and ResultSuccess are distinct; closing the IPC session does not erase it.
 This does not implement process exit or publish/upload diagnostics.
 
-`GetGraphicsSupervisor` fails explicitly on POSIX until a real graphics backend
-exists. The legacy Windows stub session is not an Android GPU implementation.
-Enabling only the Windows graphics-boot stand-ins without the actual host NVN
-renderer would falsely claim readiness and is not part of this CPU proof.
+`GetGraphicsSupervisor` remains explicitly unavailable on POSIX. The native
+NVN renderer does not implement the console GraphicsSupervisor protocol.
+A host-SDK adapter must preserve allocator callbacks and establish its actual
+driver consumers; a ready swapchain alone is not guest graphics readiness.
+The legacy Windows fake session, driver object and initialized-flag stand-ins
+must not be enabled to bypass this boundary.
 More generally, POSIX service acquisition refuses missing or placeholder
 providers instead of returning successful dummy sessions. Failed factories
 report a resource error. `ipc.stub_result=0` cannot turn unsupported commands
