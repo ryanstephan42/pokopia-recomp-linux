@@ -192,7 +192,7 @@ The [existing synthetic APK](app/README.md) uses real compressed NSO/ELF loading
 diagnostic context, fixed guest mappings and a memfd-backed coherent heap alias in an actual Android app process.
 Its guest obtains that heap through the production SetHeapSize SVC and checks GetInfo/QueryMemory
 through production dispatch. The POSIX subset also includes production IPC,
-thread ID/priority queries, creation/start/exit, core-mask application and synchronization waits;
+thread ID/priority queries, creation/start/exit, handle closure, core-mask application and synchronization waits;
 remaining calls return explicit unsupported results. Console scheduling priorities
 remain unsupported. The host no longer supplies a heap pointer or directly creates the guest heap.
 QueryMemory reports Horizon's terminal inaccessible region for addresses outside
@@ -209,9 +209,43 @@ count/list and event handles work, but POSIX preparation/mount controls return
 explicit unsupported errors rather than pretending to mount content. It does
 not inspect another installation or acquire DLC.
 
-The error-context writer `ectx:aw` remains outside this core. Its old Windows
-provider in `misc.cpp` drops contexts and returns descriptor zero; that behavior
-is not advertised as a real Android diagnostic-context backend.
+The portable error-context writer is opt-in through
+`services::register_error_context_service(absolute_app_private_directory)`;
+initialization failure must stop the embedding, not select the old drop-only
+provider in `misc.cpp`. The APK supplies `getFilesDir()/error-context` and
+disables Android backups. There is no upload or shared/external-storage path.
+
+This is an **Android-port retention policy, not recovered Horizon expiry or
+removal semantics**. Complete retains its original Result and serialized
+payload independently of its registrar and caller buffer. Commit retains
+ordered incremental payloads and the verified three-u32 metadata
+(descriptor, initial-original Result, current Result). References to any
+original/current Result already retained for that descriptor are accepted,
+matching on the SDK's lower22 Result bits while preserving all32 submitted
+bits. Historical references are not expired; an unknown descriptor/Result
+pair fails. Reader/removal operations and other unknown commands remain
+unsupported.
+
+Descriptors1..511 are never recycled, and committed records have a64MiB
+aggregate budget. Exhaustion, allocation or I/O failure returns an explicit
+nonzero Result; data is never truncated or silently dropped. These are port
+resource limits/errors, not a claim about exact Horizon failure codes.
+Records have a versioned little-endian envelope, ordered length-prefixed
+submissions and a corruption checksum; guest payload bytes remain opaque.
+The owner-private directory is locked against concurrent writers. Updates
+write and fsync a private staging file, atomically publish it, then fsync the
+directory before returning success. Fresh processes reload committed records.
+Generic runtime resets do not erase them; unknown/corrupt formats or records
+fail closed rather than becoming an empty registry. Unpublished crash staging
+files are retained separately, not treated as committed descriptors.
+
+Focused host and Android ARM64/Bionic IPC checks cover wire errors, retained
+payloads, registrar closure, reopen, failed publication, corruption/version
+rejection and slot exhaustion. Actual Android force-stop/relaunch checks
+allocated descriptors1,2 then3,4, verified prior record bytes unchanged, and
+independently checked initial plus ordered Commit payloads/metadata. The same
+asset-free process still passes the generated no-SVC loop pause/resume check.
+This does not establish a system reader, reporting UI, game entry or gameplay.
 The [kernel regression fixture](kernel_threads/README.md) reuses the same core instead of its former memory/TLS,
 dispatch, diagnostics and logging stand-ins. This is a runtime-core boot milestone, not game boot.
 V0.7 starts a handcrafted NSO at offset zero with x0=0/x1=the real adopted handle on a Java-owned background thread.

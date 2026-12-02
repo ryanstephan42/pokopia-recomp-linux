@@ -18,13 +18,14 @@ import android.widget.LinearLayout;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.io.File;
 
 public final class MainActivity extends Activity implements SurfaceHolder.Callback {
     static {
         System.loadLibrary("pokopia_lifted");
     }
 
-    private static native String runProof();
+    private static native String runProof(String errorContextDirectory);
     private static native void submitHostState(boolean resumed, boolean focused, boolean surface);
     private static native String pollStatus();
     private static boolean started;
@@ -141,7 +142,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     return;
                 }
                 Log.i("PokopiaSynthetic", "Starting native proof off the UI thread");
-                String report = runProof();
+                String report = runProof(new File(getFilesDir(), "error-context").getAbsolutePath());
                 if (report.startsWith("PASS:")) {
                     Log.i("PokopiaSynthetic", report);
                 } else {

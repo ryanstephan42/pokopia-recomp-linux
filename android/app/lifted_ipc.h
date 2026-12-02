@@ -2,4 +2,5 @@
 #pragma once
 #include <string>
 
-bool run_lifted_ipc(std::string& report, bool lifecycle = false, bool automated = false);
+bool run_lifted_ipc(std::string& report, bool lifecycle = false, bool automated = false,
+                    const std::string& error_context_directory = {});

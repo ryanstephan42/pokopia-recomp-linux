@@ -11,6 +11,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+#endif
 
 #include "data/hipc_vectors.h"
 #include "nxrt/hipc.h"
@@ -249,6 +254,173 @@ void fresh() {
 }
 
 }  // namespace
+
+#ifndef _WIN32
+namespace {
+struct ContextDirectory {
+    std::filesystem::path root;
+    ContextDirectory() {
+        auto pattern = (std::filesystem::current_path() / "ectx-test-XXXXXX").string();
+        const char* created = mkdtemp(pattern.data());
+        CHECK_MSG(created != nullptr, "create isolated error-context fixture");
+        if (created) root = created;
+    }
+    ~ContextDirectory() {
+        fresh();
+        if (!root.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(root, error);
+            CHECK_MSG(!error, "remove isolated error-context fixture");
+        }
+    }
+    std::string path() const { return (root / "registry").string(); }
+    std::filesystem::path record(unsigned id) const { return root / "registry" / (std::to_string(id) + ".ctx"); }
+};
+std::string context_bytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    CHECK_MSG(bool(input), "read retained private fixture");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+void context_file(const std::filesystem::path& path, const std::string& value) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(value.data(), static_cast<std::streamsize>(value.size()));
+    output.close();
+    CHECK_MSG(bool(output), "write controlled context fixture");
+}
+uint32_t registrar(uint32_t writer) {
+    Buf wire;
+    CHECK_EQ(send_msg(wire, writer, cmif(0)), 0u);
+    const auto reply = reply_of(wire);
+    CHECK_EQ(result_of(reply), 0u);
+    return reply.msg.move.empty() ? 0 : reply.msg.move[0];
+}
+Reply submit_context(uint32_t handle, uint32_t method, const std::vector<uint8_t>& raw, uint64_t pointer, uint64_t size) {
+    Buf wire;
+    auto message = cmif(method, raw);
+    message.send.push_back({pointer, size, 0});
+    CHECK_EQ(send_msg(wire, handle, message), 0u);
+    return reply_of(wire);
+}
+}
+
+NXTEST(error_context_retains_initial_and_incremental_payload_across_reopen) {
+    fresh();
+    ContextDirectory directory;
+    if (directory.root.empty()) return;
+    GuestPage memory;
+    CHECK(memory.addr != 0);
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    const uint32_t writer = connect("ectx:aw"), registration = registrar(writer);
+    const std::string initial = "original non-game diagnostic", next = "incremental diagnostic";
+    std::memcpy(reinterpret_cast<void*>(memory.addr), initial.data(), initial.size());
+    auto reply = submit_context(registration, 0, pack(uint32_t{0x2345}), memory.addr, initial.size());
+    CHECK_EQ(result_of(reply), 0u);
+    const uint32_t descriptor = at32(reply.msg.raw, 16);
+    CHECK_EQ(descriptor, 1u);
+    std::memset(reinterpret_cast<void*>(memory.addr), 0xee, initial.size());
+    nxrt::svc_init();
+    Ctx close{};
+    close.x[0] = registration;
+    nxrt::svc_dispatch(&close, 0x16);
+    CHECK_EQ(close.x[0], 0u);
+    close.x[0] = registration;
+    nxrt::svc_dispatch(&close, 0x16);
+    CHECK_EQ(close.x[0], uint64_t{nxrt::kernel::kInvalidHandle});
+    CHECK(context_bytes(directory.record(descriptor)).find(initial) != std::string::npos);
+    std::memcpy(reinterpret_cast<void*>(memory.addr), next.data(), next.size());
+    reply = submit_context(writer, 1, pack(descriptor, uint32_t{0x2345}, uint32_t{0x3456}), memory.addr, next.size());
+    CHECK_EQ(result_of(reply), 0u);
+    const auto retained = context_bytes(directory.record(descriptor));
+    CHECK(retained.find(initial) < retained.find(next));
+    CHECK(retained.find(next) != std::string::npos);
+    std::memset(reinterpret_cast<void*>(memory.addr), 0xdd, next.size());
+    fresh();
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    CHECK_EQ(context_bytes(directory.record(descriptor)), retained);
+    const uint32_t reopened = connect("ectx:aw");
+    reply = submit_context(reopened, 1, pack(descriptor, uint32_t{0x3456}, uint32_t{0x4567}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), 0u);
+    const auto second = registrar(reopened);
+    reply = submit_context(second, 0, pack(uint32_t{0x2345}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), 0u);
+    CHECK_EQ(at32(reply.msg.raw, 16), 2u);
+}
+
+NXTEST(error_context_rejects_bad_wire_budget_and_failed_publication_without_data_loss) {
+    fresh();
+    ContextDirectory directory;
+    if (directory.root.empty()) return;
+    GuestPage memory;
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    const auto writer = connect("ectx:aw"), registration = registrar(writer);
+    Buf missing_buffer;
+    CHECK_EQ(send_msg(missing_buffer, registration, cmif(0)), 0u);
+    auto reply = reply_of(missing_buffer);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kInvalidCombination);
+    reply = submit_context(registration, 0, pack(uint32_t{7}), memory.addr, 64 * 1024 * 1024 + 1);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kOutOfResource);
+    reply = submit_context(registration, 0, pack(uint32_t{7}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), 0u);
+    reply = submit_context(registration, 0, pack(uint32_t{7}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kInvalidState);
+    const auto retained = context_bytes(directory.record(1));
+    reply = submit_context(writer, 1, pack(uint32_t{1}, uint32_t{8}, uint32_t{9}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kInvalidState);
+    CHECK(!nxrt::services::register_error_context_service(directory.path())); // A live writer owns the directory lock.
+    context_file(directory.record(2), "unexpected existing data");
+    const auto second = registrar(writer);
+    reply = submit_context(second, 0, pack(uint32_t{7}), memory.addr, 0);
+    CHECK(result_of(reply) != 0u);
+    CHECK_EQ(context_bytes(directory.record(2)), std::string("unexpected existing data"));
+    CHECK_EQ(context_bytes(directory.record(1)), retained);
+}
+
+NXTEST(error_context_unknown_version_or_corruption_is_never_reset) {
+    fresh();
+    ContextDirectory directory;
+    if (directory.root.empty()) return;
+    GuestPage memory;
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    const auto registration = registrar(connect("ectx:aw"));
+    CHECK_EQ(result_of(submit_context(registration, 0, pack(uint32_t{7}), memory.addr, 0)), 0u);
+    fresh();
+    const auto manifest = directory.root / "registry" / "format";
+    const auto original = context_bytes(manifest);
+    auto unknown = original;
+    unknown[8] = 2;
+    context_file(manifest, unknown);
+    CHECK(!nxrt::services::register_error_context_service(directory.path()));
+    CHECK_EQ(context_bytes(manifest), unknown);
+    context_file(manifest, original);
+    auto corrupt = context_bytes(directory.record(1));
+    corrupt.back() ^= 1;
+    context_file(directory.record(1), corrupt);
+    CHECK(!nxrt::services::register_error_context_service(directory.path()));
+    CHECK_EQ(context_bytes(directory.record(1)), corrupt);
+}
+
+NXTEST(error_context_finite_slots_are_not_recycled) {
+    fresh();
+    ContextDirectory directory;
+    if (directory.root.empty()) return;
+    GuestPage memory;
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    const auto writer = connect("ectx:aw");
+    for (uint32_t expected = 1; expected <= 511; ++expected) {
+        const auto registration = registrar(writer);
+        const auto reply = submit_context(registration, 0, pack(uint32_t{7}), memory.addr, 0);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK_EQ(at32(reply.msg.raw, 16), expected);
+        nxrt::kernel::handle_close(registration);
+    }
+    auto reply = submit_context(registrar(writer), 0, pack(uint32_t{7}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kOutOfResource);
+    fresh();
+    CHECK(nxrt::services::register_error_context_service(directory.path()));
+    reply = submit_context(registrar(connect("ectx:aw")), 0, pack(uint32_t{7}), memory.addr, 0);
+    CHECK_EQ(result_of(reply), nxrt::kernel::kOutOfResource);
+}
+#endif
 
 NXTEST(sm_register_client_replies_ok) {
     fresh();

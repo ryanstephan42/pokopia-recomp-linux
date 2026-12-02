@@ -13,10 +13,21 @@ void android_log(nxrt::LogLevel level, const char* text, void*) {
 }
 }
 extern "C" JNIEXPORT jstring JNICALL
-Java_org_pokopia_synthetic_MainActivity_runProof(JNIEnv* env, jclass) {
+Java_org_pokopia_synthetic_MainActivity_runProof(JNIEnv* env, jclass, jstring directory) {
     nxrt::log_set_sink(android_log, nullptr);
     std::string report;
-    run_lifted_ipc(report, true);
+    const char* path = directory ? env->GetStringUTFChars(directory, nullptr) : nullptr;
+    if (!path) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        report = "FAIL: app-private error-context directory unavailable";
+    } else {
+        const std::string private_directory(path);
+        env->ReleaseStringUTFChars(directory, path);
+        if (private_directory.empty())
+            report = "FAIL: app-private error-context directory is empty";
+        else
+            run_lifted_ipc(report, true, false, private_directory);
+    }
     fixture_publish(report);
     nxrt::log_set_sink(nullptr, nullptr);
     return env->NewStringUTF(report.c_str());

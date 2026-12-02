@@ -30,6 +30,16 @@ void svc_create_thread(::Ctx* c) {
 void svc_start_thread(::Ctx* c) { svc_ret(c, thread_start(static_cast<uint32_t>(c->x[0]))); }
 void svc_exit_thread(::Ctx*) { thread_exit(); }
 
+void svc_close_handle(::Ctx* c) {
+    const uint32_t h = static_cast<uint32_t>(c->x[0]);
+    if (h == kPseudoCurrentThread || h == kPseudoCurrentProcess || !handle_get(h)) {
+        NXLOG_W("svc", "CloseHandle(0x%x): not a handle (lr=0x%llx)", h, static_cast<unsigned long long>(c->x[30]));
+        return svc_ret(c, kInvalidHandle);
+    }
+    handle_close(h);
+    svc_ret(c, kOk);
+}
+
 void svc_wait_synchronization(::Ctx* c) {
     int32_t index = -1;
     const uint32_t count = static_cast<uint32_t>(c->x[2]);
@@ -71,6 +81,7 @@ void svc_register_thread_core_group() {
     svc_register(0x09, svc_start_thread);
     svc_register(0x0A, svc_exit_thread);
     svc_register(0x0F, svc_set_thread_core_mask);
+    svc_register(0x16, svc_close_handle);
     svc_register(0x18, svc_wait_synchronization);
 }
 }

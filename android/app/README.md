@@ -14,7 +14,7 @@ existing independent `tipc_request` fixture in guest-visible memory:
 type 17, two raw words, service name `set:sys`. The **production NSO decoder** decompresses the built-in handwritten
 fixture's three LZ4 segments, reads MOD0/dynamic metadata and feeds the actual ELF loader at `0x7100000000`.
 The same generated NSO is lifted, embedded and loaded; no external image is a build input. The real NxModule registry
-registers its three lifted functions. `main_thread_adopt` borrows the calling app-owned Java background thread;
+registers its four lifted functions. `main_thread_adopt` borrows the calling app-owned Java background thread;
 it does not create a replacement pthread. The original caller enters the dispatcher with its actual context/handle.
 The guest saves its frame on the main stack allocated from the selected kernel region (the existing Windows contract)
 and calls a named synthetic HLE callback through production
@@ -22,7 +22,8 @@ and calls a named synthetic HLE callback through production
 via `signal_to_address`, and calls unchanged `nxrt::hipc::parse`. It is not an OS service implementation.
 
 The resumed **guest code** checks type/name, verifies zeroed TLS, initializes its own test field and computes 42 before
-returning `0x600d`. The same adopted caller then runs the generated lifecycle loop described below.
+returning `0x600d`. The same adopted caller then runs the generated persistent error-context sequence and
+lifecycle loop described below.
 NSO does not supply an ELF PT_TLS template; SDK-owned TLS initialization is not implemented here.
 The separate kernel regression still covers real ELF PT_TLS initialization for owned workers.
 A host controller signals the actual address wait and observes `wait_synchronization` and borrowed-thread completion.
@@ -137,6 +138,63 @@ An x86-64 emulator with ARM64 native bridge validates Android callbacks plus tra
 **not native ARM64 phone execution**, real graphics, power management, game pause semantics or
 console scheduling. No new native-phone validation is claimed; all historical phone reports below
 remain unchanged.
+
+## App-private persistent error-context wire proof (v0.9)
+
+The bootstrap worker obtains `new File(getFilesDir(), "error-context").getAbsolutePath()` and passes
+that exact app-private directory through JNI. Before any guest entry, native setup calls production
+`nxrt::services::register_error_context_service(directory)` and fails explicitly if initialization
+fails. No shared/external/global path or storage permission is used. The Activity UI never performs
+the native registration or durable file operations.
+
+The existing generated NSO's fourth function, `error_context_proof`, builds real CMIF/HIPC words in its
+actual adopted-thread TLS buffer. Guest SVCs connect `sm:`, obtain `ectx:aw`, create a registrar,
+and call Complete with one 16-byte MapAlias/A buffer and raw u32 Result. It requires a returned
+descriptor in `1..511`. The guest overwrites that same caller buffer with `0xee`, sends the real HIPC
+Release and CloseHandle sequence, creates another registrar, and requires a distinct descriptor.
+Both registrars are closed before two ordered Commit calls on the writer, each with raw
+`{u32 descriptor, u32 initial-original Result, u32 current Result}` and one A buffer, without output.
+The same buffer is overwritten immediately after each successful submission and remains `0xee` at
+completion. Writer and service-manager sessions also close through guest SVCs. No service handler,
+reply, descriptor or persistence backend is replaced in the fixture.
+
+Expected log tag remains `PokopiaSynthetic`. Before lifecycle `READY:`, require:
+
+```text
+ECTX WIRE PASS: descriptors=D1,D2; Complete=2 Commit=2 registrar_closed=2 buffer_reused=4
+ECTX RESULTS: first.original=0x11223344 currents=0x55667788,0x99aabbcc; second.original=0x10203040
+```
+
+Known non-game payloads, all exactly 16 bytes with no NUL terminator:
+
+| Record/frame | ASCII | Hex |
+|---|---|---|
+| D1 Complete | `ABCDEFGHIJKLMNOP` | `4142434445464748494a4b4c4d4e4f50` |
+| D2 Complete | `PONMLKJIHGFEDCBA` | `504f4e4d4c4b4a494847464544434241` |
+| D1 Commit 1 | `abcdefghijklmnop` | `6162636465666768696a6b6c6d6e6f70` |
+| D1 Commit 2 | `0123456789ABCDEF` | `30313233343536373839414243444546` |
+
+`ECTX PAYLOADS:` reports these bytes, and `ECTX STORE:` reports the exact app-private directory.
+The backend's versioned `format` and `<descriptor>.ctx` files remain after normal runtime cleanup,
+registrar closure and process death; descriptors are never recycled by the fixture. The app exposes
+no reader/removal/reset API and never reads back or edits those records. A successful wire submission
+is evidence of the backend's durable-success contract, **not an independent byte-level disk check**.
+The coordinator must compare the old records' immutable bytes across an explicitly package-scoped
+force-stop/relaunch on its owned emulator, and require fresh D1/D2 values rather than reuse. Do not
+clear app data, uninstall, remove records or weaken initialization failures to make a repeat pass.
+The registry has 511 non-recycled slots and a 64 MiB retained-record budget; each run allocates two
+slots, and eventual exhaustion must fail explicitly.
+
+The existing host CTest supplies `<build-dir>/error-context` and runs this same generated wire sequence
+plus the automatic lifecycle cycle. For a direct host run, pass an explicit persistent absolute path:
+
+```sh
+android/build/lifecycle-host/pokopia_lifted_probe "$PWD/android/build/lifecycle-host/error-context"
+```
+
+Use the existing APK build/install commands above. No emulator, ADB or phone commands are run by the
+builder. This extends the asset-free synthetic proof, not game context recovery, a user-facing error
+reader, a console retention/removal policy or new native-phone validation.
 
 ## Historical initial runtime-core verification
 

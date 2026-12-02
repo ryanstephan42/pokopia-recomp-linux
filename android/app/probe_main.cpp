@@ -8,7 +8,11 @@
 #include <vector>
 #include <sys/mman.h>
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 2 || !*argv[1]) {
+        std::fprintf(stderr, "usage: pokopia_lifted_probe <persistent-error-context-directory>\n");
+        return 1;
+    }
     std::string report;
     std::string error;
     if (nxrt::module_load_nso_memory(guest_image, sizeof guest_image - 1, {"truncated"}, &error)) {
@@ -28,7 +32,7 @@ int main() {
         std::fprintf(ok ? stdout : stderr, "%s\n", report.c_str());
         if (!ok) return 1;
     }
-    if (!run_lifted_ipc(report, true, true)) {
+    if (!run_lifted_ipc(report, true, true, argv[1])) {
         std::fprintf(stderr, "%s\n", report.c_str());
         return 1;
     }

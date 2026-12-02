@@ -31,7 +31,12 @@ void register_log_service();
 // Registers the applet manager; POSIX rejects unsupported platform controls, saves and library applets.
 void register_am();
 void register_aoc_service();
-// Puts the process-wide state of every service back to its start-up value (tests, a restart of the guest).
+// POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
+// 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
+#ifndef _WIN32
+bool register_error_context_service(const std::string& directory);
+#endif
+// Resets volatile service state (tests, a restart of the guest), not persistent diagnostic records.
 void reset_all();
 // Names of the services register_all() registers (sorted).
 std::vector<std::string> registered_names();

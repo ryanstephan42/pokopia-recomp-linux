@@ -92,16 +92,6 @@ void svc_reset_signal(::Ctx* c) {              // w0 readable event handle: Inva
     svc_ret(c, kOk);
 }
 
-void svc_close_handle(::Ctx* c) {
-    uint32_t h = static_cast<uint32_t>(X(c, 0));
-    if (h == kPseudoCurrentThread || h == kPseudoCurrentProcess || !handle_get(h)) {
-        NXLOG_W("svc", "CloseHandle(0x%x): not a handle (lr=0x%llx)", h, static_cast<unsigned long long>(c->x[30]));
-        return svc_ret(c, kInvalidHandle);
-    }
-    handle_close(h);
-    svc_ret(c, kOk);
-}
-
 void svc_create_event(::Ctx* c) {              // -> w1 write handle, w2 read handle
     auto st = std::make_shared<EventState>();
     auto w = std::make_shared<KEvent>(), r = std::make_shared<KEvent>();
@@ -179,7 +169,6 @@ void svc_register_thread_group() {
     svc_register(0x10, svc_get_current_processor_number);
     svc_register(0x11, svc_signal_event);
     svc_register(0x12, svc_clear_event);
-    svc_register(0x16, svc_close_handle);
     svc_register(0x17, svc_reset_signal);
     svc_register(0x19, svc_cancel_synchronization);
     svc_register(0x1A, svc_arbitrate_lock);

@@ -10,6 +10,7 @@
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
 #include "nxrt/nxmodule.h"
+#include "nxrt/services.h"
 #include "nxrt/svc.h"
 #include "data/hipc_vectors.h"
 #include "guest_image.h"
@@ -62,7 +63,8 @@ void ipc_and_wait(Ctx* c) {
 }
 }
 
-bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
+bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated,
+                    const std::string& error_context_directory) {
     std::lock_guard lock(g_run);
     nxrt::LogOptions logging;
     logging.path = "";
@@ -100,6 +102,9 @@ bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
         return finish(false, "generated-code ABI mismatch");
     if (lifecycle && nxmod_ipc_lifecycle != NXRECOMP_LIFECYCLE_VERSION)
         return finish(false, "lifecycle requires generated module checkpoint capability");
+    if (!error_context_directory.empty() &&
+        !nxrt::services::register_error_context_service(error_context_directory))
+        return finish(false, "app-private persistent error-context service initialization failed");
     std::string err;
     auto* module = nxrt::module_load_nso_memory(guest_image, sizeof guest_image,
                                                {"synthetic-core", mem::kMainBase}, &err);
@@ -152,6 +157,8 @@ bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
     bool controller_ok = false;
     std::atomic<bool> spin_ready{false}, boot_failed{false};
     bool lifecycle_ok = !lifecycle;
+    bool context_ok = error_context_directory.empty();
+    std::string context_evidence;
     uint64_t preserved_counter = 0;
     std::string lifecycle_evidence;
     const uint64_t counter = selected.heap_base + 128, stop = selected.heap_base + 136;
@@ -168,7 +175,8 @@ bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
         if (k::signal_to_address(gate_address(), 1, 0, 1) != k::kOk)
             nxrt::trap("runtime core address signal failed", gate_address());
         if (lifecycle) {
-            const auto spin_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            const auto spin_deadline = std::chrono::steady_clock::now() +
+                std::chrono::seconds(error_context_directory.empty() ? 5 : 15);
             while (!spin_ready.load(std::memory_order_acquire) && !boot_failed.load()) {
                 if (std::chrono::steady_clock::now() >= spin_deadline)
                     nxrt::trap("generated CPU loop setup timed out", spin);
@@ -191,7 +199,43 @@ bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
         if (!controller_ok) nxrt::trap("adopted guest did not release its waitable/context", handle);
     });
     nxrt::dispatch_call(ctx, module->base());
-    if (lifecycle && ctx->x[0] == 0x600d) {
+    if (ctx->x[0] == 0x600d && !error_context_directory.empty()) {
+        const Ctx boot = *ctx;
+        const uint64_t proof = selected.heap_base + 0x1000;
+        const uint64_t entry = module->find_symbol("error_context_proof");
+        std::memset(reinterpret_cast<void*>(proof), 0, 0x100);
+        ctx->x[0] = proof;
+        ctx->x[30] = 0;
+        if (entry) nxrt::dispatch_call(ctx, entry);
+        const auto* words = reinterpret_cast<const uint32_t*>(proof);
+        const auto* reused = reinterpret_cast<const uint64_t*>(proof + 128);
+        context_ok = entry && ctx->x[0] == 0xec7a &&
+            words[0] >= 1 && words[0] <= 511 && words[1] >= 1 && words[1] <= 511 &&
+            words[0] != words[1] && words[2] == 2 && words[3] == 2 && words[4] == 2 && words[5] == 4 &&
+            reused[0] == 0xeeeeeeeeeeeeeeeeull && reused[1] == 0xeeeeeeeeeeeeeeeeull &&
+            nxrt::svc_call_count(0x1f) == 1 && nxrt::svc_call_count(0x21) == 12 &&
+            nxrt::svc_call_count(0x16) == 4;
+        if (context_ok) {
+            context_evidence =
+                "ECTX WIRE PASS: descriptors=" + std::to_string(words[0]) + "," + std::to_string(words[1]) +
+                "; Complete=2 Commit=2 registrar_closed=2 buffer_reused=4\n"
+                "ECTX RESULTS: first.original=0x11223344 currents=0x55667788,0x99aabbcc; "
+                "second.original=0x10203040\n"
+                "ECTX PAYLOADS: first.initial=4142434445464748494a4b4c4d4e4f50; "
+                "second.initial=504f4e4d4c4b4a494847464544434241; "
+                "commit1=6162636465666768696a6b6c6d6e6f70; commit2=30313233343536373839414243444546\n"
+                "ECTX STORE: " + error_context_directory +
+                "; app-private persistent backend; record bytes not read or removed by fixture\n";
+            memory_evidence += context_evidence;
+            fixture_publish(context_evidence);
+        } else {
+            context_evidence = "error-context wire proof failed at stage " + std::to_string(ctx->x[19]) +
+                "; result=" + std::to_string(ctx->x[0]) + "; descriptors=" +
+                std::to_string(words[0]) + "," + std::to_string(words[1]);
+        }
+        *ctx = boot;
+    }
+    if (lifecycle && ctx->x[0] == 0x600d && context_ok) {
         *reinterpret_cast<uint64_t*>(counter) = 0;
         __atomic_store_n(reinterpret_cast<uint32_t*>(stop), 0u, __ATOMIC_RELEASE);
         const Ctx boot = *ctx;
@@ -219,6 +263,10 @@ bool run_lifted_ipc(std::string& report, bool lifecycle, bool automated) {
                       static_cast<unsigned long long>(thread->ctx.x[0]));
         thread.reset();
         return finish(false, failure);
+    }
+    if (!context_ok) {
+        thread.reset();
+        return finish(false, context_evidence.empty() ? "error-context guest bootstrap failed" : context_evidence);
     }
     if (lifecycle) {
         const uint64_t final_counter = *reinterpret_cast<const uint64_t*>(counter);
