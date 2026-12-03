@@ -124,7 +124,7 @@ On a render/control worker:
    Before destroying Renderer/Device, quiesce guest GPU callers, finish their
    queue, finalize guest-owned NVN resources, then call `nvn::shutdown_backend()`.
    Do not link a competing write-watch or texture-codec provider: this target owns
-   the explicitly unavailable/native-only adapters.
+   the unavailable write-watch adapter and the portable texture-codec provider.
 
 Surface/lifecycle callbacks in the example JNI controller only publish
 retained references and generations; they do not wait for GPU work.
@@ -207,9 +207,10 @@ The probe also chains partial writes and copies on one page across submissions.
 The shadow completion worker restarts after backend teardown/reconstruction.
 Unsafe asynchronous texture preparation and texture-edit fault probing remain
 unavailable; synchronous preparation is retained.
-The Windows CPU ASTC decoder/BC7 encoder is not ported. Its adapter rejects
-transcoding explicitly; existing native ASTC and BC passthrough remain available
-only when the device/format supports them.
+The portable texture provider described below replaces the native-only adapter.
+The Windows CPU BC7 encoder is not ported; ASTC-to-BC7 encoding still rejects
+explicitly. Unsupported sampled BCn/ASTC textures instead use complete portable
+decoders and uncompressed Vulkan images, subject to real format support checks.
 Game shader translation is an existing offline pipeline; this proof uses
 only the renderer's committed internal utility SPIR-V, not a game shader cache.
 Shader int64, geometry, fragment interlock, BC/ASTC and external-host-memory
@@ -269,8 +270,9 @@ the NVN debug layer report unsupported. Generic sparse-packaged-texture and
 zero-from-unmapped-page guarantees also remain unavailable: the existing
 per-format sparse path does not establish those blanket guarantees.
 Unobservable console L2 capacity is not invented. ASTC support requires native
-ASTC or an initialized CPU transcoder with supported BC output; Android has
-no such CPU transcoder. Stencil8 requires sampled/attachment format support.
+ASTC or an initialized CPU provider; Android now has a complete LDR decoder
+whose RGBA8 output does not require BC support. Vulkan compression feature bits
+remain hardware-only. Stencil8 requires sampled/attachment format support.
 The translated driver-constant path still requires a fixed64KiB uniform range;
 a smaller Vulkan uniform range emits an explicit shader-path error, even
 though a clear/present proof can pass. None of these corrections opens the
@@ -330,3 +332,117 @@ command buffers, windows, textures, pools and synchronization objects are
 finalized before graphics teardown. It never calls its game-corpus helpers.
 NVN2-specific guest ABI coverage, actual game shaders, phone/Adreno behavior,
 private-app integration and first game frame remain unverified.
+
+## Portable compressed textures (owned component milestone)
+
+`texture_codec_deps.cmake` pins SHA-256-verified source archives entirely in the
+worktree build/dependency cache:
+
+* Arm astc-encoder 5.7.0, commit
+  `baff485b0ff36d2f95d28961605106502c653966`, Apache-2.0:
+  complete scalar decompressor-only static library on host and Android ARM64.
+* bcdec 0.985, commit `80859ed3b7afb1c527a2a99d70c61457bea72d0c`,
+  used under MIT: complete BC1–BC7 decoder, precise signed BC4/BC5 enabled.
+  See `runtime/THIRD_PARTY_NOTICES.md` and the fetched sources' license texts.
+
+`codec_portable.cpp` implements the existing `astc2bc7.h` decode/passthrough ABI,
+not the Windows DLL loader or ISPC encoder. Its contract:
+
+| Input when native sampling/image support is unavailable | Fallback |
+| --- | --- |
+| ASTC LDR, all 14 standard 2D footprints, UNORM/sRGB | RGBA8 UNORM/sRGB |
+| BC1 RGB/RGBA, BC2, BC3, BC7, UNORM/sRGB | RGBA8 UNORM/sRGB |
+| BC4/BC5 UNORM or SNORM | RGBA32F, missing channels zero, alpha one |
+| BC6H unsigned or signed HDR | RGBA32F, alpha one; HDR/negative values retained |
+
+Native formats still pass through unchanged when the **enabled Vulkan feature**
+and actual image-format query allow them. No Vulkan feature bit is synthesized.
+The NVN ASTC support query additionally recognizes the initialized portable
+decoder, as the desktop query already recognizes its CPU codec. Decoded images
+must themselves support sampled images and linear filtering, then pass the
+normal type/usage/extent queries; otherwise creation fails explicitly. This is
+particularly relevant to optional RGBA32F filtering on a device.
+
+The existing production untile, mip/layer/z-slice preparation and synchronous
+upload path is reused. Views naming the source compressed format resolve to
+the decoded image and preserve its UNORM/sRGB interpretation. No desktop BC7
+cache, lossy stand-in, background encoder or fake-success codec output is used.
+The PC codec build/provider is unchanged.
+
+Limits: ASTC HDR and 3D block footprints are not supported (3D textures made
+of standard 2D blocks use the existing per-z-slice path). CPU BC7 encoding
+remains unsupported. Sparse-resident decoded textures and recompression are
+not implemented. Raw buffer-to-texture and texture-to-buffer commands on a
+decoded compressed texture explicitly report unsupported before issuing an
+invalid Vulkan copy; they must not treat compressed guest blocks as pixels.
+CPU-backed texture upload/dirty refresh is supported, not this raw-transfer
+conversion. Decoded-image-to-compressed guest readback is not implemented. Decoding can
+increase image memory substantially (32 times for BC4 RGBA32F; 36 times for
+ASTC 12x12 RGBA8 before edge rounding), and this
+milestone does not establish phone performance, Adreno behavior, shader
+compatibility, game graphics boot or gameplay.
+
+### Owned codec checks
+
+```sh
+flock /tmp/pokopia-heavy.lock cmake --build android/build/graphics-host \
+  --target pokopia_texture_codec_tests pokopia_texture_fallback_probe -j2
+ctest --test-dir android/build/graphics-host -R '^android_texture_codec$' \
+  --output-on-failure
+```
+
+The small known-answer set is owned source in `fixtures/texture_blocks.h`:
+hand-packed RGB565/alpha blocks, signed normalized endpoints, unsigned/signed
+HDR BC6 mode 11, and nonconstant BC7 mode 6. ASTC checks all footprints/profiles,
+odd extents, bounds and rejected inputs, plus frozen **nonconstant** 4x4 LDR
+and sRGB ramp answers in `fixtures/texture_astc_gradient.h`. Those ramp answers
+were generated with the pinned full scalar astcenc library at medium quality;
+the production library is decoder-only. The ramp source formula is recorded
+with the answers. These fixtures do not establish exhaustive conformance;
+the full upstream decoders, not fixture-specific decoding, implement support.
+
+For production upload/readback, explicitly select software Vulkan and isolated
+empty directories (from the repository root):
+
+```sh
+mkdir -p android/build/graphics-host/codec-empty-shader-cache \
+  android/build/graphics-host/codec-empty-corpus
+VULKAN=/home/r/Android/Sdk/emulator/lib64/vulkan
+for mode in native fallback; do
+  (
+    unset DISPLAY WAYLAND_DISPLAY
+    export VK_DRIVER_FILES="$VULKAN/lvp_icd.json" LD_LIBRARY_PATH="$VULKAN"
+    export VK_LAYER_PATH="$VULKAN/layers" VK_LOADER_LAYERS_DISABLE='~implicit~'
+    export LP_NUM_THREADS=2 NXRT_NVN_POOL_IMPORT=off NXRT_NVN_BC7_CACHE=
+    export NXRT_NVN_SHADER_CACHE="$PWD/android/build/graphics-host/codec-empty-shader-cache"
+    export NXRT_NVN_CORPUS="$PWD/android/build/graphics-host/codec-empty-corpus"
+    if [ "$mode" = fallback ]; then
+      flock /tmp/pokopia-heavy.lock \
+        android/build/graphics-host/pokopia_texture_fallback_probe --reject-compressed
+    else
+      flock /tmp/pokopia-heavy.lock \
+        android/build/graphics-host/pokopia_texture_fallback_probe
+    fi
+  )
+done
+```
+
+The normal process reports real support queries for every NVN BCn/ASTC format,
+then exercises available native sampling formats and actual ASTC fallback when
+the software device lacks ASTC. The separate rejection process injects only
+`VK_ERROR_FORMAT_NOT_SUPPORTED` for compressed **image queries**, never pixels
+or success: the real software Vulkan device creates and uploads decoded images.
+Both processes check three mips, odd dimensions, source-format guest views,
+upload counters, full-image GPU readback and validation messages. No emulator,
+display server, hardware GPU or game corpus is needed. The old negative check
+for ASTC-to-BC7 remains, now accurately labeled as unavailable **BC7 encoding**,
+not unavailable ASTC decoding; no unsupported-codec guard was removed.
+
+This milestone was verified with the SDK's explicitly selected Lavapipe ICD
+(`llvmpipe`, native BC enabled, native ASTC disabled): normal and injected
+rejection upload/readback runs, zero Vulkan validation warnings/errors, the
+targeted codec/device-capability tests and the existing guest NVN regression.
+The adapter/BC decoder fixture suite also passed ASan/UBSan (the pinned static
+ASTC library in that check was the normal Release build). The complete
+`pokopia_graphics` guest/NVN shared library cross-linked for Android 28,
+ARM64-v8a with NDK `28.1.13356709`; this is a build result, not a phone run.

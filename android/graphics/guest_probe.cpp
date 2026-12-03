@@ -191,9 +191,9 @@ int main() {
     output.fill(0x55);
     if (a2b_transcode(&format, compressed.data(), compressed.size(), nullptr, &returned, output.data(), output.size(), nullptr) != A2B_ERR_UNSUPPORTED ||
         !std::all_of(output.begin(), output.end(), [](uint8_t value) { return value == 0x55; })) {
-        std::fputs("FAIL: unavailable CPU ASTC transcoder fabricated successful texture output\n", stderr);
+        std::fputs("FAIL: unavailable CPU BC7 encoder fabricated successful compressed output\n", stderr);
         return 1;
     }
-    std::puts("PASS: native BC passthrough; unavailable CPU ASTC rejected without writing fabricated pixels");
+    std::puts("PASS: native BC passthrough; unavailable CPU BC7 encoding rejected without fabricated output");
     std::puts("PASS: real NVN bootstrap/entrypoints/command replay/clear/swapchain/readback; game shader compatibility NOT established");
 }

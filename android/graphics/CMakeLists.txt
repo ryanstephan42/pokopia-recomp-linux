@@ -14,6 +14,7 @@ set(NXRT_DEPS_DIR "${CMAKE_BINARY_DIR}/downloads" CACHE PATH "Isolated pinned gr
 set(NXRT_GFX_WITH_SDL OFF CACHE BOOL "" FORCE)
 set(NXRT_GFX_WITH_IMGUI OFF CACHE BOOL "" FORCE)
 include("${runtime}/cmake/gfx_deps.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/texture_codec_deps.cmake")
 if(NOT TARGET nxrt_android_core)
   add_subdirectory(../core core)
 endif()
@@ -46,7 +47,7 @@ target_compile_options(nxrt_android_graphics PRIVATE -Wall -Wextra -Wno-missing-
 file(GLOB nvn_sources CONFIGURE_DEPENDS "${runtime}/src/gfx/nvn/*.cpp")
 list(FILTER nvn_sources EXCLUDE REGEX "nvn_(gpu_stub|mask_clear|present_pass)[.]cpp$")
 add_library(nxrt_android_nvn STATIC EXCLUDE_FROM_ALL ${nvn_sources}
-  write_watch_unavailable.cpp codec_native_only.cpp
+  write_watch_unavailable.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/src/tegra_tiling.cpp"
   "${runtime}/src/gfx/gfx_tuning.cpp"
   "${runtime}/src/gfx/extras/output_pass.cpp"
@@ -60,7 +61,7 @@ target_include_directories(nxrt_android_nvn PUBLIC "${runtime}/src/gfx/nvn/third
   PRIVATE "${runtime}/src/gfx" "${runtime}/src/gfx/nvn"
   "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/include"
   "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
-target_link_libraries(nxrt_android_nvn PUBLIC nxrt_android_graphics nxrt_zstd)
+target_link_libraries(nxrt_android_nvn PUBLIC nxrt_android_graphics nxrt_zstd nxrt_android_texture_codec)
 target_compile_options(nxrt_android_nvn PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(ANDROID)
   target_link_libraries(nxrt_android_graphics PUBLIC android log)
@@ -79,6 +80,15 @@ else()
   add_executable(pokopia_graphics_probe probe.cpp)
   target_link_libraries(pokopia_graphics_probe PRIVATE nxrt_android_graphics)
   enable_testing()
+  add_executable(pokopia_texture_codec_tests texture_codec_tests.cpp)
+  target_include_directories(pokopia_texture_codec_tests PRIVATE "${runtime}/src/gfx/nvn")
+  target_link_libraries(pokopia_texture_codec_tests PRIVATE nxrt_android_texture_codec)
+  add_test(NAME android_texture_codec COMMAND pokopia_texture_codec_tests)
+  add_executable(pokopia_texture_fallback_probe EXCLUDE_FROM_ALL texture_fallback_probe.cpp)
+  target_include_directories(pokopia_texture_fallback_probe PRIVATE
+    "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn"
+    "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/include")
+  target_link_libraries(pokopia_texture_fallback_probe PRIVATE nxrt_android_nvn)
   add_test(NAME android_production_nvn_graphics COMMAND pokopia_graphics_probe)
   set_tests_properties(android_production_nvn_graphics PROPERTIES TIMEOUT 30)
   foreach(shader vertex32.vert magenta.frag)

@@ -139,7 +139,7 @@ void rebuild_once() {
         const gfx::DeviceFeatures& f = gpu::device().features();
         caps.bc = f.bc;
         caps.astc = f.astc_ldr;
-        caps.bc7_transcode = true;
+        caps.bc7_transcode = kTextureBc7Encoder;
         caps_ok = true;
     }
     std::vector<Texture*> dirty;

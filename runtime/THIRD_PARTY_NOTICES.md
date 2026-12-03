@@ -58,6 +58,49 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ## Graphics shell (S4b)
 
+### Android portable texture decoders
+
+`android/graphics/texture_codec_deps.cmake` fetches these unmodified sources
+with immutable commit URLs and SHA-256 archive checks:
+
+* **Arm astc-encoder 5.7.0** (`ARM-software/astc-encoder`,
+  `baff485b0ff36d2f95d28961605106502c653966`), Copyright 2011-2026 Arm Limited,
+  Apache-2.0. Only the complete scalar decompressor library is linked, not the
+  CLI or bundled image readers. The license text is retained in the fetched
+  `LICENSE.txt` and in `tools/textures/licenses/LICENSE.astc-encoder.Apache-2.0`.
+  Archive SHA-256:
+  `eee2fbb77ee1f087dcc3883dceb15a0203d49909e6cbc1d678192857d910b186`.
+* **bcdec 0.985** (`iOrange/bcdec`,
+  `80859ed3b7afb1c527a2a99d70c61457bea72d0c`), used under its MIT option.
+  Complete BC1–BC7 decoder with precise signed BC4/BC5 enabled; copyright and
+  license are also retained verbatim at the end of the fetched `bcdec.h`.
+  Archive SHA-256:
+  `c54b589fd1db768994c8bb4bbe9dbd658fb9401ce56cb7a1c544cb1ca2c0a033`.
+
+bcdec MIT notice:
+
+```text
+Copyright (c) 2022 Sergii Kudlai
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 The graphics shell (`src/gfx`, `cmake/gfx*.cmake`) downloads the components below at configure time, each pinned by URL and SHA256 (see README.md, "Third-party code fetched at configure time"). The generated NVN tables take names, argument classes and object sizes from the headers named at the end of this section.
 
 ### SDL3 (zlib)

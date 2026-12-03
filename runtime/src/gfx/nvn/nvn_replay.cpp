@@ -2978,6 +2978,12 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
         }
     }
     if (!t || !tex_gpu(t)) return;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    if (t->fmt && t->fmt->compressed && tex_vk_format(t) != t->fmt->vk) {
+        note_unsupported("raw buffer transfer of a portable decoded compressed texture (requires codec conversion)");
+        return;
+    }
+#endif
     end_pass();
     if (tex_scale(t) != 1.0f) {
         static int logged = 0;

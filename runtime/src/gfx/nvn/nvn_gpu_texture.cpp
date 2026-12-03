@@ -211,6 +211,12 @@ bool format_view_ok(const TexGpu& g, VkFormat fmt) {
 
 // A promoted image answers the 8-bit RGBA formats the game asks for (its sRGB and UNORM views) with its own format: the values are linear floats.
 VkFormat promoted_view_format(const TexGpu& g, VkFormat f) {
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    if (g.transcoded && g.fmt && g.fmt->bc && (f == g.fmt->vk || srgb_partner(f) == g.fmt->vk)) {
+        const VkFormat partner = srgb_partner(g.format);
+        return partner != VK_FORMAT_UNDEFINED && is_srgb(f) != is_srgb(g.format) ? partner : g.format;
+    }
+#endif
     if (g.promoted && (f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_R8G8B8A8_UNORM)) return g.format;
     // An image made in its format's fallback because the GPU lacks the format (AMD has no D24_UNORM_S8_UINT: the image is
     // D32_SFLOAT_S8_UINT) answers views that name the format it stands in for with its own: depth reads as the same 0..1 values.
@@ -401,6 +407,12 @@ bool sparse_flush_binds(TexGpu& g) {
 bool create_sparse_texture(Texture* t, TexGpu* g, const Shape& s, std::string* why) {
     const gfx::DeviceFeatures& ft = device().features();
     const bool to_bc7 = g->fmt->astc && !ft.astc_ldr;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    if (to_bc7 || (g->fmt->bc && !ft.bc)) {
+        *why = "portable decoded textures do not support sparse residency";
+        return false;
+    }
+#endif
     const VkFormat fmt = to_bc7 ? (g->fmt->srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK) : g->fmt->vk;
     if (fmt == VK_FORMAT_UNDEFINED) { *why = "no Vulkan format"; return false; }
     if (!device().format_enum_enabled(fmt)) { *why = "format extension/feature is not enabled"; return false; }
@@ -591,14 +603,22 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
 
     const gfx::DeviceFeatures& ft = device().features();
     const bool to_bc7 = g->fmt->astc && !ft.astc_ldr;
+#ifndef NXRT_PORTABLE_TEXTURE_CODEC
     if (to_bc7 && !ft.bc) return fail("ASTC is stored as BC7 and the GPU has no BC compression");
+#endif
     const VkFormat bc7_format = g->fmt->srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
     // A disk cache entry that is not BC7 (RGBA8 for a texture BC7 cannot reproduce, BC5 for a two-channel normal map) makes the image in the
     // entry's format; prepare_texture is then told the image's format and delivers the entry's data (docs/S4f.md).
     VkFormat entry = VK_FORMAT_UNDEFINED;
-    if (to_bc7 && !texprep::peek_entry_format(t, entry)) entry = cache_entry_format(*t);   // the background job already found the cache entry
-    const VkFormat want = to_bc7 ? (entry != VK_FORMAT_UNDEFINED ? entry : bc7_format) : g->fmt->vk;
-    const VkFormat alt = to_bc7 ? (entry != VK_FORMAT_UNDEFINED ? bc7_format : VK_FORMAT_UNDEFINED) : g->fmt->vk_fallback;
+    if (to_bc7 && kTextureBc7Encoder && !texprep::peek_entry_format(t, entry)) entry = cache_entry_format(*t);
+    VkFormat want = to_bc7 ? (entry != VK_FORMAT_UNDEFINED ? entry : bc7_format) : g->fmt->vk;
+    VkFormat alt = to_bc7 ? (entry != VK_FORMAT_UNDEFINED ? bc7_format : VK_FORMAT_UNDEFINED) : g->fmt->vk_fallback;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    // Keep hardware support honest: try the original format using the real image query first.
+    // Decoded images never consume the desktop BC7 disk cache or encoder.
+    want = g->fmt->vk;
+    if (g->fmt->astc || g->fmt->bc) alt = portable_texture_format(want);
+#endif
 
     std::string why = std::string("no Vulkan format for NVN format ") + g->fmt->name;
     VkFormat chosen = VK_FORMAT_UNDEFINED;
@@ -606,6 +626,16 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     static const bool no_d24 = config_get_bool("nvn", "test_no_d24", false);
     for (VkFormat c : {want, alt}) {
         if (c == VK_FORMAT_UNDEFINED) continue;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+        if (c == alt && (g->fmt->astc || g->fmt->bc)) {
+            const auto properties = device().format_properties(c);
+            constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            if ((properties.optimalTilingFeatures & required) != required) {
+                why = "portable decoded texture format cannot be sampled with linear filtering";
+                continue;
+            }
+        }
+#endif
         if (no_d24 && (c == VK_FORMAT_D24_UNORM_S8_UINT || c == VK_FORMAT_X8_D24_UNORM_PACK32)) {
             if (first_time("test_no_d24")) NXLOG_I(kTag, "texture %u: %s made in its fallback format ([nvn] test_no_d24)", t->id, g->fmt->name);
             continue;
@@ -631,7 +661,11 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     }
 
     g->format = chosen;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    g->transcoded = (g->fmt->astc || g->fmt->bc) && chosen != g->fmt->vk;
+#else
     g->transcoded = to_bc7;
+#endif
     if (to_bc7 && (chosen == VK_FORMAT_R8G8B8A8_UNORM || chosen == VK_FORMAT_R8G8B8A8_SRGB) && astc_quality() == AstcQuality::Uncompressed) note_uncompressed_image(*t);
     g->mutable_fmt = srgb_partner(chosen) != VK_FORMAT_UNDEFINED || bit_alias_class(chosen);
     g->aspect = aspect_bits(g->fmt);
@@ -1788,9 +1822,15 @@ void tex_ensure_current(Texture* t, Frame& f) {
     TexCaps caps;
     caps.bc = ft.bc;
     caps.astc = ft.astc_ldr;
-    caps.bc7_transcode = true;
-    caps.upgrade = true;
+    caps.bc7_transcode = kTextureBc7Encoder;
+    caps.upgrade = kTextureBc7Encoder;
     caps.image_format = g->format;
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    if (g->transcoded) {
+        if (g->fmt->astc) caps.astc = false;
+        if (g->fmt->bc) caps.bc = false;
+    }
+#endif
     PreparedTexture prep;
     bool ok = false;
     bool from_job = false;
@@ -2335,7 +2375,7 @@ void trace_dump_prepared(Texture* t, const std::string& dir) {
     TexCaps caps;
     caps.bc = device().features().bc;
     caps.astc = device().features().astc_ldr;
-    caps.bc7_transcode = true;
+    caps.bc7_transcode = kTextureBc7Encoder;
     PreparedTexture prep;
     const bool ok = prepare_texture(*t, caps, prep);
     std::error_code ec;

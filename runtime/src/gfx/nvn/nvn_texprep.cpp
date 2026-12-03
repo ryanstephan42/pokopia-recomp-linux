@@ -414,8 +414,8 @@ void consider(Texture* t) {
             const gfx::DeviceFeatures& ft = gpu::device().features();
             S().caps.bc = ft.bc;
             S().caps.astc = ft.astc_ldr;
-            S().caps.bc7_transcode = true;
-            S().caps.upgrade = true;
+            S().caps.bc7_transcode = kTextureBc7Encoder;
+            S().caps.upgrade = kTextureBc7Encoder;
             S().caps.cache_only = true;
             S().caps.image_format = VK_FORMAT_UNDEFINED;   // whatever the cache entry holds; the user checks the format against its image
             S().caps_ready.store(true, std::memory_order_release);

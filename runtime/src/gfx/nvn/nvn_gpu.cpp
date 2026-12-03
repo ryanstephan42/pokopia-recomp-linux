@@ -25,7 +25,7 @@
 #include "vk_gauges.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_device_caps.h"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(NXRT_PORTABLE_TEXTURE_CODEC)
 #include "astc2bc7.h"
 #endif
 #include "nvn_impl.h"
@@ -981,7 +981,9 @@ bool bring_up(gfx::Device& dev, gfx::Renderer* rend, FrameLimiter* limiter, bool
     VkFormatProperties stencil{};
     vkGetPhysicalDeviceFormatProperties(dev.physical(), VK_FORMAT_S8_UINT, &stencil);
     constexpr VkFormatFeatureFlags stencil_usage = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-#ifdef _WIN32
+#ifdef NXRT_PORTABLE_TEXTURE_CODEC
+    const bool cpu_astc = a2b_init(nullptr) == A2B_OK;
+#elif defined(_WIN32)
     const bool cpu_astc = !dev.features().astc_ldr && dev.features().bc && a2b_init(nullptr) == A2B_OK;
 #else
     const bool cpu_astc = false; // The POSIX provider explicitly has no CPU transcoder.
