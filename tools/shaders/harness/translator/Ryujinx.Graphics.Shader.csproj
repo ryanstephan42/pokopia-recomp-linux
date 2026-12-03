@@ -30,7 +30,7 @@
   <ItemGroup>
     <ShaderPatch Include="spirv-else-if.patch" File="CodeGen/Spirv/SpirvGenerator.cs" />
     <ShaderPatch Include="spirv-fp64-capability.patch" File="CodeGen/Spirv/CodeGenContext.cs" />
-    <ShaderPatch Include="spirv-gather-capability.patch" File="CodeGen/Spirv/Instructions.cs" />
+    <ShaderPatch Include="spirv-instruction-capabilities.patch" File="CodeGen/Spirv/Instructions.cs" />
     <ShaderPatch Include="spirv-fmz.patch" File="Instructions/InstEmitFloatArithmetic.cs" />
     <!-- PIXLD (S4d): PIXLD.MY_INDEX reads gl_SampleID, the other modes write 0 (was: not implemented, result undefined). -->
     <ShaderPatch Include="spirv-pixld-iovariable.patch" File="IntermediateRepresentation/IoVariable.cs" />

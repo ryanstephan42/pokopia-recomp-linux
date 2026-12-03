@@ -59,6 +59,7 @@ Stand-in corpus to translator input: `scripts\dksh_to_corpus.py <dksh dir> --out
 - `spirv-val` target defaults to `vulkan1.3`; the executable is found through `VULKAN_SDK` or `PATH`.
 - Extra post-pass: `OpCapability MultiViewport` when a module decorates `ViewportIndex` without a capability (`docs/debug/001.md`).
 - Vulkan SPIR-V declares `Float64`, `ImageGatherExtended` and `DrawParameters` when emitting a double type, an extended gather offset array or a corresponding draw built-in. A desktop host profile alone does not require the device to enable them. Existing loose or packed caches must be retranslated to get this change.
+- Subgroup-independent modules need no subgroup capability. Subgroup built-ins and instructions request their own capability; in particular a relative up/down shuffle is not the same capability as indexed/XOR shuffle. Capabilities alone do not describe the guest warp width.
 - Sources are staged into `third_party\` so `refs\` stays read-only.
 
 ### Offline Vulkan capability census
