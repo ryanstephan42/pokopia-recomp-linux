@@ -612,8 +612,13 @@ The combined retained-obs2 run actually passes both calls at201.018s, then
 stops on unsupported `acc:u0` command1 at201.885s: raw16, no PID, buffers,
 handles or input interfaces. The first-unsupported harness does not resume
 the guest; no guest Result/Break is observed. The selective account registrar
-now answers that command1 (see `register_account_service()` above); its actual
-consumption is not yet observed. Independent retained-LVP
+now answers that command1 (see `register_account_service()` above). Its next
+retained-obs2 run consumes command1 at195.731s: raw16, success, one output
+byte and no handles/objects; the byte/UID values are not logged. The next
+boundary is the explicit POSIX `am` EnsureSaveData refusal at195.733s,
+before guest resume, not a guest abort or permission to access saves.
+The exact new account case passes1/1 independently; ARM64 packaging passes.
+Independent retained-LVP
 host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
 The full ARM64 private target compiles/links and packages successfully.
 There are zero missing/new shader keys and no observed successful present.
