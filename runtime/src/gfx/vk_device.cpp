@@ -345,6 +345,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
 #endif
     const bool want_validation = desc.validation >= 0 ? desc.validation != 0 : config_get_bool("gfx", "validation", kDebugBuild);
     const bool headless = desc.headless >= 0 ? desc.headless != 0 : config_get_bool("gfx", "headless", false);
+    headless_ = headless;
     std::string gpu_want = !desc.gpu.empty() ? desc.gpu : config_get_str("gfx", "gpu", "");
 
     // DLSS / DLAA: Streamline must see the instance, device and swapchain calls, so the loader functions come from sl.interposer.dll
@@ -750,10 +751,40 @@ Device::~Device() {
     unregister_vma_gauges();   // before the allocator goes: the gauges read it (the registry lock makes this wait for a running read)
     if (vma_) vmaDestroyAllocator(vma_);
     if (device_) vkDestroyDevice(device_, nullptr);
-    if (surface_ && owns_platform_surface_) platform::destroy_vulkan_surface(instance_, reinterpret_cast<uint64_t>(surface_));
+    release_surface();
     if (messenger_) vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
     if (instance_) vkDestroyInstance(instance_, nullptr);
     delete impl_;
+}
+
+void Device::release_surface() {
+    if (surface_ && owns_platform_surface_)
+        platform::destroy_vulkan_surface(instance_, reinterpret_cast<uint64_t>(surface_));
+    surface_ = VK_NULL_HANDLE;
+    owns_platform_surface_ = false;
+}
+
+bool Device::restore_surface(std::string* error) {
+    auto fail = [&](const char* reason) {
+        NXLOG_E(kTag, "%s", reason);
+        if (error) *error = reason;
+        return false;
+    };
+    if (headless_ || surface_ || device_lost()) return fail("window surface restoration requires a suspended, live windowed Device");
+    uint64_t handle = 0;
+    if (!platform::has_window() || !platform::create_vulkan_surface(instance_, &handle))
+        return fail("no drawable platform window/surface for restoration");
+    const auto fresh = reinterpret_cast<VkSurfaceKHR>(handle);
+    VkBool32 supported = VK_FALSE;
+    const auto result = observe_result(vkGetPhysicalDeviceSurfaceSupportKHR(physical_, queue_family_, fresh, &supported),
+                                       "vkGetPhysicalDeviceSurfaceSupportKHR (restore)");
+    if (result != VK_SUCCESS || !supported) {
+        platform::destroy_vulkan_surface(instance_, handle);
+        return fail("replacement surface cannot present on the retained queue/device");
+    }
+    surface_ = fresh;
+    owns_platform_surface_ = true;
+    return true;
 }
 
 struct DeviceLossListener {

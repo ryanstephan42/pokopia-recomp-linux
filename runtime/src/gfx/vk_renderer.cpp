@@ -163,6 +163,7 @@ struct Renderer::Impl {
     Device* dev = nullptr;
     RendererDesc desc;
     bool headless = false;
+    bool surface_suspended = false;
 
     PresentMode requested = PresentMode::Fifo, active = PresentMode::Fifo;
     std::vector<VkPresentModeKHR> supported_modes;
@@ -213,6 +214,15 @@ struct Renderer::Impl {
     uint32_t* cap_h = nullptr;
 
     RendererStats st;
+
+    void cancel_capture(const char* reason) {
+        if (!cap_pending.exchange(false, std::memory_order_acq_rel)) return;
+        NXLOG_W(kTag, "pending capture canceled: %s", reason);
+        if (!cap_path.empty()) g_png_writes.fetch_sub(1);
+        cap_path.clear();
+        cap_out = nullptr;
+        cap_w = cap_h = nullptr;
+    }
 
     // latency probe (S18): with the frame trace on, the present submission also signals a timeline semaphore and a watcher thread
     // marks "lat.gpudone" (arg = frame id) when the GPU has finished that frame's present command buffer (and so, in queue order, the frame).
@@ -395,7 +405,18 @@ struct Renderer::Impl {
     }
 
     bool recreate(uint32_t want_w, uint32_t want_h) {
-        dev->wait_idle();
+        if (dev->device_lost()) { st.last_result = VK_ERROR_DEVICE_LOST; return false; }
+        VkResult idle;
+        {
+            std::lock_guard lock(dev->queue_mutex());
+            idle = vkDeviceWaitIdle(vk());
+        }
+        idle = dev->observe_result(idle, "vkDeviceWaitIdle (swapchain recreation)");
+        if (idle != VK_SUCCESS) {
+            st.last_result = idle;
+            NXLOG_E(kTag, "GPU work did not finish before swapchain recreation (%d)", static_cast<int>(idle));
+            return false;
+        }
         if (headless) {
             destroy_targets();
             extent = {want_w, want_h};
@@ -436,7 +457,13 @@ struct Renderer::Impl {
         VkPhysicalDevice pd = dev->physical();
         VkSurfaceKHR surf = dev->surface();
         VkSurfaceCapabilitiesKHR caps;
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps) != VK_SUCCESS) return false;
+        const auto capabilities = dev->observe_result(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps),
+                                                       "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        if (capabilities != VK_SUCCESS) {
+            st.last_result = capabilities;
+            NXLOG_E(kTag, "surface capabilities query failed (%d)", static_cast<int>(capabilities));
+            return false;
+        }
         uint32_t n = 0;
         vkGetPhysicalDeviceSurfacePresentModesKHR(pd, surf, &n, nullptr);
         supported_modes.assign(n, VK_PRESENT_MODE_FIFO_KHR);
@@ -518,6 +545,7 @@ struct Renderer::Impl {
         }
         swapchain = VK_NULL_HANDLE;
         if (r != VK_SUCCESS) {
+            st.last_result = dev->observe_result(r, "vkCreateSwapchainKHR");
             NXLOG_E(kTag, "vkCreateSwapchainKHR failed (%d)", static_cast<int>(r));
             return false;
         }
@@ -540,7 +568,11 @@ struct Renderer::Impl {
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             if (vkCreateImageView(vk(), &vi, nullptr, &t.view) != VK_SUCCESS) return false;
             vk_gauge_image_views().add(1);
-            if (!create_semaphore(&t.render_done)) return false;
+            if (!create_semaphore(&t.render_done)) {
+                vkDestroyImageView(vk(), t.view, nullptr);
+                vk_gauge_image_views().sub(1);
+                return false;
+            }
             targets.push_back(t);
         }
         dirty = false;
@@ -595,6 +627,7 @@ struct Renderer::Impl {
 
     void destroy_all() {
         dev->wait_idle();
+        cancel_capture("renderer shutdown");
         probe_stop_join();
         for (auto& s : slots) {
             if (s.queries) { vkDestroyQueryPool(vk(), s.queries, nullptr); vk_gauge_query_pools().sub(1); }
@@ -665,6 +698,10 @@ Renderer::~Renderer() {
 
 bool Renderer::begin_frame(FrameInfo* out) {
     Impl& s = *impl_;
+    if (s.surface_suspended) {
+        s.st.skipped++;
+        return false;
+    }
     if (s.in_frame) end_frame();   // a forgotten end_frame must not wedge the slot
     if (s.dev->device_lost()) s.st.last_result = VK_ERROR_DEVICE_LOST;
     if (s.st.last_result < 0 && s.st.last_result != VK_ERROR_OUT_OF_DATE_KHR && s.st.last_result != VK_ERROR_SURFACE_LOST_KHR) {
@@ -760,13 +797,14 @@ void Renderer::end_frame() {
     if (s.overlay) s.overlay(s.info);
 
     const bool capturing = s.cap_pending.load(std::memory_order_acquire) && (s.headless || s.capture_supported);
+    if (!s.headless && !s.capture_supported) s.cancel_capture("surface does not support readback");
     Buffer cap;
     const uint32_t w = s.extent.width, h = s.extent.height;
     const uint32_t bpp = s.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : 4u;
     if (capturing) {
         if (s.dev->create_buffer(static_cast<VkDeviceSize>(w) * h * bpp, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUse::Readback, &cap, "screenshot") != VK_SUCCESS) {
             NXLOG_E(kTag, "screenshot buffer allocation failed");
-            if (!s.cap_path.empty()) g_png_writes.fetch_sub(1);
+            s.cancel_capture("readback allocation failed");
         }
     }
     if (cap) {
@@ -875,11 +913,7 @@ void Renderer::end_frame() {
     if (!s.headless && s.latency) s.latency->present_end();
     if (!submitted) {
         if (cap) s.dev->destroy_buffer(cap);
-        if (!s.cap_path.empty()) g_png_writes.fetch_sub(1);
-        s.cap_pending.store(false, std::memory_order_relaxed);
-        s.cap_path.clear();
-        s.cap_out = nullptr;
-        s.cap_w = s.cap_h = nullptr;
+        s.cancel_capture("frame submission failed");
         return;
     }
     s.st.frames++;
@@ -904,11 +938,7 @@ void Renderer::end_frame() {
             s.st.last_result = capture_result;
             NXLOG_E(kTag, "capture fence wait failed (%d)", static_cast<int>(s.st.last_result));
             s.dev->destroy_buffer(cap);
-            if (!s.cap_path.empty()) g_png_writes.fetch_sub(1);
-            s.cap_pending.store(false, std::memory_order_relaxed);
-            s.cap_path.clear();
-            s.cap_out = nullptr;
-            s.cap_w = s.cap_h = nullptr;
+            s.cancel_capture("readback fence wait failed");
             return;
         }
         std::vector<uint8_t> raw(static_cast<size_t>(w) * h * bpp);
@@ -969,6 +999,7 @@ void Renderer::set_overlay_hook(std::function<void(const FrameInfo&)> hook) { im
 bool Renderer::set_present_mode(PresentMode m) {
     Impl& s = *impl_;
     s.requested = m;
+    if (s.surface_suspended) { s.dirty = true; return true; }
     int pw = static_cast<int>(s.headless_w), ph = static_cast<int>(s.headless_h);
     if (!s.headless) platform::pixel_size(&pw, &ph);
     if (!s.headless && (pw == 0 || ph == 0)) {   // minimised: applied when the window is back
@@ -995,13 +1026,82 @@ bool Renderer::resize_headless(uint32_t w, uint32_t h) {
     return true;
 }
 
+bool Renderer::suspend_surface(std::string* error) {
+    Impl& s = *impl_;
+    auto fail = [&](const char* reason) {
+        NXLOG_E(kTag, "%s", reason);
+        if (error) *error = reason;
+        return false;
+    };
+    if (s.headless || s.in_frame) return fail("surface suspension requires a windowed renderer with no acquired frame");
+    if (s.dev->device_lost() || (s.st.last_result < 0 && s.st.last_result != VK_ERROR_OUT_OF_DATE_KHR &&
+                                 s.st.last_result != VK_ERROR_SURFACE_LOST_KHR))
+        return fail("cannot recover presentation after device loss/failed GPU operation");
+    if (s.surface_suspended) { s.cancel_capture("window surface suspended"); return true; }
+    VkResult idle;
+    {
+        std::lock_guard lock(s.dev->queue_mutex());
+        idle = vkDeviceWaitIdle(s.vk());
+    }
+    s.st.last_result = s.dev->observe_result(idle, "vkDeviceWaitIdle (surface suspension)");
+    if (idle != VK_SUCCESS) return fail("GPU work did not finish before surface suspension");
+    s.cancel_capture("window surface suspended");
+    s.destroy_targets();
+    if (s.swapchain) {
+        if (s.latency) s.latency->swapchain_destroyed(s.swapchain);
+        vkDestroySwapchainKHR(s.vk(), s.swapchain, nullptr);
+        vk_gauge_swapchains().sub(1);
+        s.swapchain = VK_NULL_HANDLE;
+    }
+    s.dev->release_surface();
+    s.surface_suspended = true;
+    s.dirty = true;
+    s.extent = {};
+    s.st.last_result = VK_NOT_READY;
+    return true;
+}
+
+bool Renderer::resume_surface(std::string* error) {
+    Impl& s = *impl_;
+    auto fail = [&](const char* reason) {
+        NXLOG_E(kTag, "%s", reason);
+        if (error) *error = reason;
+        return false;
+    };
+    if (s.headless || !s.surface_suspended || s.in_frame)
+        return fail("surface restoration requires a suspended windowed renderer");
+    if (s.dev->device_lost() || (s.st.last_result < 0 && s.st.last_result != VK_ERROR_OUT_OF_DATE_KHR &&
+                                 s.st.last_result != VK_ERROR_SURFACE_LOST_KHR))
+        return fail("cannot restore presentation after device loss/failed GPU operation");
+    int width = 0, height = 0;
+    platform::pixel_size(&width, &height);
+    if (width <= 0 || height <= 0) return fail("replacement platform window has no drawable extent");
+    if (!s.dev->restore_surface(error)) return false;
+    if (!s.recreate(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) {
+        if (s.swapchain) {
+            s.destroy_targets();
+            if (s.latency) s.latency->swapchain_destroyed(s.swapchain);
+            vkDestroySwapchainKHR(s.vk(), s.swapchain, nullptr);
+            vk_gauge_swapchains().sub(1);
+            s.swapchain = VK_NULL_HANDLE;
+        }
+        s.dev->release_surface();
+        return fail("replacement swapchain creation failed");
+    }
+    s.last_px_w = width;
+    s.last_px_h = height;
+    s.surface_suspended = false;
+    s.st.last_result = VK_NOT_READY;
+    return true;
+}
+
 extras::OutputKind Renderer::output_kind() const { return impl_->kind; }
 VkColorSpaceKHR Renderer::color_space() const { return impl_->color_space; }
 uint32_t Renderer::format_serial() const { return impl_->format_serial; }
 VkSwapchainKHR Renderer::swapchain() const { return impl_->swapchain; }
 bool Renderer::swapchain_ready() const {
-    return !impl_->headless && impl_->swapchain && !impl_->dirty && impl_->extent.width && impl_->extent.height &&
-           impl_->st.last_result >= 0;
+    return !impl_->headless && !impl_->surface_suspended && impl_->swapchain && !impl_->dirty && impl_->extent.width && impl_->extent.height &&
+           impl_->st.last_result >= 0 && !impl_->dev->device_lost();
 }
 extras::LowLatency* Renderer::low_latency() { return impl_->latency.get(); }
 

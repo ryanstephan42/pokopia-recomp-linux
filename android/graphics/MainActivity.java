@@ -62,12 +62,22 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             addSurface();
         });
         layout.addView(recreate);
+        Button recreateActivity = new Button(this);
+        recreateActivity.setText("Recreate Activity");
+        recreateActivity.setOnClickListener(view -> recreate());
+        layout.addView(recreateActivity);
         addSurface();
         setContentView(layout);
         ui.post(refresh);
     }
 
-    @Override public void onResume() { super.onResume(); resumed = true; updateActive(); }
+    @Override public void onResume() {
+        super.onResume();
+        resumed = true;
+        // A recreated Activity can inherit an already-focused preserved window.
+        focused = hasWindowFocus();
+        updateActive();
+    }
     @Override public void onPause() { resumed = false; updateActive(); super.onPause(); }
     @Override public void onWindowFocusChanged(boolean value) {
         super.onWindowFocusChanged(value);

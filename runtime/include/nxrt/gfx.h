@@ -162,8 +162,8 @@ public:
     uint32_t queue_family() const { return queue_family_; }
     std::mutex& queue_mutex() { return queue_mutex_; }              // hold while calling vkQueueSubmit / vkQueuePresentKHR
     VmaAllocator allocator() const { return vma_; }
-    VkSurfaceKHR surface() const { return surface_; }              // null when headless
-    bool headless() const { return surface_ == VK_NULL_HANDLE; }
+    VkSurfaceKHR surface() const { return surface_; }              // also null while windowed presentation is suspended
+    bool headless() const { return headless_; }
     const VkPhysicalDeviceProperties& properties() const { return props_; }
     const DeviceFeatures& features() const { return features_; }
     const DeviceLimitsExt& limits_ext() const { return limits_; }
@@ -214,8 +214,11 @@ public:
     struct Impl;                          // implementation detail (vk_device.cpp)
 
 private:
+    friend class Renderer;
     Device() = default;
     bool init(const DeviceDesc& desc, std::string* error);
+    void release_surface();
+    bool restore_surface(std::string* error);
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -239,6 +242,7 @@ private:
     bool validation_ = false;
     bool debug_utils_ = false;
     bool owns_platform_surface_ = false;
+    bool headless_ = true;
     Impl* impl_ = nullptr;
 };
 
@@ -306,6 +310,14 @@ public:
     bool present_mode_supported(PresentMode m) const;
     // Headless mode only: change the size of the offscreen images (the resize path without a window).
     bool resize_headless(uint32_t w, uint32_t h);
+
+    // Windowed render thread only, one Renderer per Device, with guest GPU work quiesced and no acquired frame.
+    // Releases only WSI resources, retaining Device/Renderer, frame slots and guest resources. Cancels pending captures
+    // with an explicit warning (no pixels/file produced). Platform window may be detached/replaced after success.
+    bool suspend_surface(std::string* error = nullptr);
+    // After attaching a drawable platform window, create a fresh surface/swapchain on the same queue/device.
+    // Surface loss is recoverable; actual device loss/failed submission is not cleared or disguised as recovery.
+    bool resume_surface(std::string* error = nullptr);
 
     // Display extras (S14). The swapchain flavour in use: SDR 8 bit, HDR10 (ST 2084 on A2B10G10R10) or scRGB (linear float16). It is decided when the
     // renderer is created from [hdr] and what the surface offers; it can fall back to Sdr8 when the display leaves HDR mode. format_serial() changes

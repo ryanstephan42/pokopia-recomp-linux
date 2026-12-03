@@ -35,8 +35,11 @@ The package is `org.pokopia.graphics`, min API 26, target API 35, with Vulkan
 The app renders twice and checks every pixel: a partial R/B channel clear
 inside a quadrant scissor, preserving G/A, presented in both vertical
 orientations. Its status distinguishes successful GPU presentation from
-**Guest NVN readiness: false**. Home/resume and the surface-recreation button
-exercise actual Activity/SurfaceView teardown and reconstruction.
+**Guest NVN readiness: false**. Home/resume, the surface-recreation button
+and the Activity-recreation button
+exercise actual Activity/SurfaceView teardown and reconstruction while retaining
+the production Device and Renderer. The status exposes Device/Renderer creation
+counts separately from swapchain creations and successful presents.
 
 For the full production backend build:
 
@@ -57,6 +60,36 @@ Only internal renderer utility SPIR-V is used. It configures its own private
 asset-free shader/pipeline-cache directory; no game-cache search is needed.
 The fixed-height status panel avoids status/surface resize feedback.
 
+### Retained-lifecycle emulator check
+
+After building `--abi x86_64 --guest-nvn`, explicitly select an owned software
+emulator and its dedicated non-default ADB server:
+
+```sh
+python android/graphics/run_lifecycle_proof.py \
+  --sdk /path/to/Android/Sdk --serial emulator-5580 --adb-port 5163 \
+  --output android/build/retained-lifecycle-proof
+```
+
+The runner refuses phones/non-x86_64 targets, installs only this asset-free APK,
+checks real Home/resume, nineteen actual SurfaceView replacements and
+`Activity.recreate()`, then force-stops only `org.pokopia.graphics`.
+Every stage requires fresh verified NVN pixels/presents with exactly one Device
+and Renderer; logs and an emulator screenshot go into the selected output.
+The presentation command buffer is reused and its completed handles finalized,
+so repeated surface replacement cannot exhaust the fixture's bump-allocated
+command pool. Activity resume queries actual window focus: Android can preserve
+an already-focused window without delivering another focus-change callback.
+This is component execution on a software x86_64 emulator, not ARM64 device
+execution, translated game shaders, a game frame or gameplay.
+
+Verified on the owned API 34 x86_64 SwiftShader emulator: Device/Renderer
+creation counts stayed `1/1` while successful presents and swapchain creations
+advanced from `1/1` to `39/39`. Both the slice and guest-NVN ARM64 APKs also
+cross-linked and passed signing/16 KiB package-alignment checks. The host
+software-Vulkan oracle separately verifies same-Device surface-loss recovery,
+unchanged AM GPU-error event state and refusal to recover actual device loss.
+
 ## Native integration contract
 
 Link `nxrt_android_graphics`; include `platform_window.h` and `nxrt/gfx.h`.
@@ -74,8 +107,14 @@ On a render/control worker:
    own `ANativeWindow` reference. Null or zero-sized windows fail explicitly.
 2. Create the production `gfx::Device` with `headless = 0`, then
    `gfx::Renderer`. Require `swapchain_ready()` and check real present results.
-3. Before replacing/detaching the window, destroy Renderer, then Device,
-   then call `detach_window`. Detachment with live Vulkan surfaces is rejected.
+3. Quiesce guest GPU callers and finish their queue. With no acquired renderer
+   frame, call `renderer.suspend_surface(&error)`, then `detach_window`. Only WSI
+   targets/swapchain/surface are released; the Device, Renderer, frame slots,
+   guest GPU resources and Device-scoped error source survive. Attach a new
+   drawable native window and call `renderer.resume_surface(&error)` to verify
+   retained-queue presentation support and build its fresh swapchain.
+   Alternatively, fully destroy Renderer, then Device, then detach. Detachment
+   with live Vulkan surfaces is rejected. One Renderer owns a windowed Device.
 
    For the production frontend/replay, link `nxrt_android_nvn`, then call
    `nvn::install_backend(BackendDesc{...})` with the live Device and Renderer.
@@ -90,8 +129,21 @@ On a render/control worker:
 Surface/lifecycle callbacks in the example JNI controller only publish
 retained references and generations; they do not wait for GPU work.
 Transitions revoke readiness immediately and stale worker results are ignored.
-The proof recreates the entire graphics context, so it does not yet preserve
-guest GPU resources across Activity/surface loss.
+The worker now suspends/rebinds presentation instead of destroying the graphics
+context on pause/focus/surface changes. The guest variant retains its NVN
+window/textures/queue and replays/captures a fresh real clear after restoration.
+Full buffer/event component checks run once, rather than consuming new fixture
+pool storage on every focus change. Device/Renderer creation counts must remain
+one while swapchain/present counts advance.
+
+Suspension revokes drawable readiness and never converts a windowed Device to
+headless success. `begin_frame()` skips until an explicit successful restoration.
+Pending captures are canceled with a warning and without producing pixels or a
+file, so stale surface requests do not retain caller-owned output pointers.
+Call these APIs on the render/control worker with guest GPU work quiesced;
+they are not UI-thread operations. Surface loss can recover on the same Device;
+actual device loss or failed submission stays fatal and requires full teardown.
+No guest shader/gameplay continuation is established by the owned clear fixture.
 
 `RendererStats::presents_succeeded` counts only `VK_SUCCESS` or
 `VK_SUBOPTIMAL_KHR`, not attempted presents. `last_result` exposes the most

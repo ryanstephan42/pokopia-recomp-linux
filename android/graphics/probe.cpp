@@ -113,6 +113,10 @@ int main() {
         const auto successful = renderer->stats().presents_succeeded;
         nxrt::gfx::FrameInfo frame;
         if (!renderer->begin_frame(&frame)) return 1;
+        if (renderer->suspend_surface(&error)) {
+            std::fputs("FAIL: suspended an acquired frame\n", stderr);
+            return 1;
+        }
         const auto submit = vkQueueSubmit2;
         const auto present = vkQueuePresentKHR;
         attempted_presents = 0;
@@ -155,6 +159,34 @@ int main() {
             std::fputs("FAIL: renderer reused the unsignalled fence after failed submission\n", stderr);
             return 1;
         }
+        if (expected_loss) {
+            if (renderer->suspend_surface(&error)) {
+                std::fputs("FAIL: device loss was disguised as recoverable surface suspension\n", stderr);
+                return 1;
+            }
+        } else {
+            const auto native_device = device->device();
+            const auto presents = renderer->stats().presents_succeeded;
+            std::vector<uint8_t> canceled_capture{42};
+            renderer->capture_next_frame(&canceled_capture, nullptr, nullptr);
+            if (!renderer->suspend_surface(&error) || renderer->headless() || device->headless() ||
+                device->surface() || renderer->swapchain_ready() || renderer->capture_pending() ||
+                renderer->begin_frame(&frame) || canceled_capture != std::vector<uint8_t>{42} ||
+                !signaled(guest_error, false) || !nxrt::android_gfx::detach_window(&error) ||
+                renderer->resume_surface(&error)) {
+                std::fputs("FAIL: suspended presentation fabricated readiness, capture, headless mode or a fault\n", stderr);
+                return 1;
+            }
+            if (!nxrt::android_gfx::attach_test_surface(width + 32, 64, &error) ||
+                !renderer->resume_surface(&error) || device->device() != native_device ||
+                renderer->stats().presents_succeeded != presents ||
+                !nxrt::android_gfx::check_nvn_presentation(*device, *renderer, &error) ||
+                !signaled(guest_error, false) || device->device_lost() || *notifications) {
+                std::fprintf(stderr, "FAIL: retained renderer/device did not recover real pixels: %s\n", error.c_str());
+                return 1;
+            }
+            std::puts("PASS: real pixels after surface loss/detach/replacement on the same renderer/device; AM source unchanged");
+        }
         if (device->validation_stats().errors) return 1;
         renderer.reset();
         snapshot.reset();
@@ -172,8 +204,8 @@ int main() {
     std::puts("PASS: real AM GPU-error handles track only their Device loss, latch for late clients and refuse revoked sources");
     std::puts("PASS: genuine device-loss observation, filtering, unsubscribe, reentrant snapshot, late subscription and Device lifetime isolation");
     nxrt::ft::mark("android.graphics.pass");
-    if (nxrt::diag_frame_count() != 4) {
-        std::fputs("FAIL: production frame notifications did not count the four verified presents\n", stderr);
+    if (nxrt::diag_frame_count() != 6) {
+        std::fputs("FAIL: production frame notifications did not count the six verified presents\n", stderr);
         return 1;
     }
     if (nxrt::diag_thread_dump().find("frame times") == std::string::npos) {

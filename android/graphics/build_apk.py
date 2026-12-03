@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--guest-nvn", action="store_true", help="Exercise actual production NVN entrypoints and replay")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
     variant = "graphics-guest" if args.guest_nvn else "graphics"
@@ -31,7 +32,7 @@ def main():
         f"-DANDROID_ABI={args.abi}", "-DANDROID_PLATFORM=android-26",
         "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
         f"-DNXRT_ANDROID_GUEST_PROBE={'ON' if args.guest_nvn else 'OFF'}")
-    run("cmake", "--build", native, "--target", "pokopia_graphics", "-j", "4")
+    run("cmake", "--build", native, "--target", "pokopia_graphics", "-j", args.jobs)
     classes, dex = build / "classes", build / "dex"
     classes.mkdir(exist_ok=True)
     dex.mkdir(exist_ok=True)

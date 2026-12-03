@@ -9,7 +9,7 @@ struct ANativeWindow;
 namespace nxrt::android_gfx {
 
 // Render/control worker only, not the UI thread. The window is retained until detached.
-// Destroy every Device (and hence every Vulkan surface) before replacing/detaching it.
+// Suspend/release every Vulkan surface (or destroy its Renderer/Device) before replacing/detaching it.
 bool attach_window(ANativeWindow* window, std::string* error = nullptr);
 bool detach_window(std::string* error = nullptr);
 

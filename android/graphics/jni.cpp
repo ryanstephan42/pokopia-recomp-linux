@@ -70,6 +70,7 @@ private:
     void run() {
 #ifdef NXRT_ANDROID_GUEST_PROBE
         std::unique_ptr<nvnapp::App> guest;
+        std::unique_ptr<nvnapp::App::CmdBuf> present_command;
         nxrt::gfx::Device* device = nullptr;
         nxrt::gfx::Renderer* renderer = nullptr;
 #else
@@ -77,6 +78,7 @@ private:
         std::unique_ptr<nxrt::gfx::Renderer> renderer;
 #endif
         uint64_t handled = 0;
+        uint64_t device_creates = 0, renderer_creates = 0;
         for (;;) {
             ANativeWindow* window = nullptr;
             bool active = false;
@@ -90,15 +92,21 @@ private:
                 window = requested_;
                 if (window) ANativeWindow_acquire(window);
             }
-#ifdef NXRT_ANDROID_GUEST_PROBE
-            guest.reset();
-            device = nullptr;
-            renderer = nullptr;
-#else
-            renderer.reset();
-            device.reset();
-#endif
             std::string error;
+            if (renderer && !renderer->suspend_surface(&error)) {
+                if (window) ANativeWindow_release(window);
+                publish(generation, "FAIL: retained surface suspension: " + error, true);
+                continue;
+            }
+            if (!renderer) {
+#ifdef NXRT_ANDROID_GUEST_PROBE
+                present_command.reset();
+                guest.reset();
+                device = nullptr;
+#else
+                device.reset();
+#endif
+            }
             if (!nxrt::android_gfx::detach_window(&error)) {
                 if (window) ANativeWindow_release(window);
                 publish(generation, "FAIL: native surface teardown: " + error, true);
@@ -106,50 +114,75 @@ private:
             }
             if (!window || !active) {
                 if (window) ANativeWindow_release(window);
-                publish(generation, "PAUSED: no active drawable surface\nGuest NVN readiness: false");
+                publish(generation, "PAUSED: presentation suspended; renderer/device retained\nGuest NVN readiness: false");
                 continue;
             }
+#ifdef NXRT_ANDROID_GUEST_PROBE
             const int width = ANativeWindow_getWidth(window), height = ANativeWindow_getHeight(window);
+#endif
             const bool attached = nxrt::android_gfx::attach_window(window, &error);
             ANativeWindow_release(window);
             if (!attached) {
                 publish(generation, "FAIL: native window: " + error, true);
                 continue;
             }
+            const bool initializing = !renderer;
+            if (renderer) {
+                if (!renderer->resume_surface(&error)) {
+                    publish(generation, "FAIL: retained surface restoration: " + error, true);
+                    continue;
+                }
+            } else {
 #ifdef NXRT_ANDROID_GUEST_PROBE
-            guest = std::make_unique<nvnapp::App>();
-            nvnapp::App::Opts options;
-            options.width = static_cast<uint32_t>(width);
-            options.height = static_cast<uint32_t>(height);
-            options.headless = false;
-            options.validation = false;
-            if (!guest->init(options)) {
-                publish(generation, "FAIL: production guest NVN initialization: " + guest->error, true);
-                continue;
+                guest = std::make_unique<nvnapp::App>();
+                nvnapp::App::Opts options;
+                options.width = static_cast<uint32_t>(width);
+                options.height = static_cast<uint32_t>(height);
+                options.headless = false;
+                options.validation = false;
+                const bool initialized = guest->init(options);
+                if (guest->dev) ++device_creates;
+                if (guest->rend) ++renderer_creates;
+                if (!initialized) {
+                    publish(generation, "FAIL: production guest NVN initialization: " + guest->error, true);
+                    continue;
+                }
+                present_command = guest->make_cmdbuf();
+                if (!present_command) {
+                    publish(generation, "FAIL: retained guest presentation command buffer", true);
+                    continue;
+                }
+                device = guest->dev.get();
+                renderer = guest->rend.get();
+#else
+                nxrt::gfx::DeviceDesc description;
+                description.app_name = "Pokopia NVN asset-free graphics slice";
+                description.headless = 0;
+                description.validation = 0;
+                device = nxrt::gfx::Device::create(description, &error);
+                if (device) ++device_creates;
+                if (!device) {
+                    publish(generation, "FAIL: production Vulkan device: " + error, true);
+                    continue;
+                }
+                nxrt::gfx::RendererDesc rendering;
+                rendering.present_mode = nxrt::gfx::PresentMode::Fifo;
+                renderer = nxrt::gfx::Renderer::create(*device, rendering, &error);
+                if (renderer) ++renderer_creates;
+                if (!renderer || !renderer->swapchain_ready()) {
+                    publish(generation, "FAIL: production Android swapchain: " + error, true);
+                    continue;
+                }
+#endif
             }
-            device = guest->dev.get();
-            renderer = guest->rend.get();
-            if (!nxrt::android_gfx::check_guest_nvn(*guest, &error)) {
+#ifdef NXRT_ANDROID_GUEST_PROBE
+            if (!(initializing ? nxrt::android_gfx::check_guest_nvn(*guest, &error) :
+                                 nxrt::android_gfx::check_guest_present(*guest, *present_command, &error))) {
                 publish(generation, "FAIL: production guest NVN replay: " + error, true);
                 continue;
             }
 #else
-            nxrt::gfx::DeviceDesc description;
-            description.app_name = "Pokopia NVN asset-free graphics slice";
-            description.headless = 0;
-            description.validation = 0;
-            device = nxrt::gfx::Device::create(description, &error);
-            if (!device) {
-                publish(generation, "FAIL: production Vulkan device: " + error, true);
-                continue;
-            }
-            nxrt::gfx::RendererDesc rendering;
-            rendering.present_mode = nxrt::gfx::PresentMode::Fifo;
-            renderer = nxrt::gfx::Renderer::create(*device, rendering, &error);
-            if (!renderer || !renderer->swapchain_ready()) {
-                publish(generation, "FAIL: production Android swapchain: " + error, true);
-                continue;
-            }
+            (void)initializing;
             if (!nxrt::android_gfx::check_nvn_presentation(*device, *renderer, &error)) {
                 publish(generation, "FAIL: production NVN presentation slice: " + error, true);
                 continue;
@@ -167,6 +200,8 @@ private:
                    << "\nGPU: " << device->gpu().name
                    << "\nSwapchain: " << renderer->extent().width << 'x' << renderer->extent().height
                    << " successful_presents=" << renderer->stats().presents_succeeded
+                   << "\nDevice_creates=" << device_creates << " Renderer_creates=" << renderer_creates
+                   << " Swapchain_creates=" << renderer->stats().swapchain_creates
 #ifdef NXRT_ANDROID_GUEST_PROBE
                    << "\nActual NVN entrypoints/replay/clear/readback: exact"
                    << "\nRepeated GPU buffer copy/clear/writeback and event atomics: exact"
@@ -186,6 +221,7 @@ private:
             publish(generation, report.str());
         }
 #ifdef NXRT_ANDROID_GUEST_PROBE
+        present_command.reset();
         guest.reset();
 #else
         renderer.reset();

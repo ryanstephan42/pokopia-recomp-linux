@@ -103,6 +103,18 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     const auto event_value = api.nvnEventGetValue(&event);
     api.nvnEventFinalize(&event);
     if (event_value != 1) return fail("NVN acquire/release event atomics lost 32-bit wraparound");
+    NXLOG_I("android.nvn", "repeated_buffer_copy/clear_writeback/same_page_dependencies/event_atomics=PASS");
+    return check_guest_present(app, *command, error);
+}
+
+bool check_guest_present(nvnapp::App& app, nvnapp::App::CmdBuf& command, std::string* error) {
+    auto fail = [&](const char* reason) {
+        NXLOG_E("android.nvn", "%s", reason);
+        if (error) *error = reason;
+        return false;
+    };
+    auto* cb = command.obj.get();
+    auto& api = app.api;
     const int index = app.acquire();
     if (index < 0 || static_cast<size_t>(index) >= app.window_textures.size()) return fail("NVN texture acquisition failed");
     NVNtexture* targets[] = {app.window_textures[index]->obj.get()};
@@ -112,10 +124,14 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     api.nvnCommandBufferSetScissor(cb, 0, 0, app.width, app.height);
     const float color[4] = {1, 0, 0.25f, 1};
     api.nvnCommandBufferClearColor(cb, 0, color, NVN_CLEAR_COLOR_MASK_RGBA);
-    if (!app.end_and_submit(*command)) return fail("NVN command recording/submission failed");
+    const auto handle = api.nvnCommandBufferEndRecording(cb);
+    if (!handle) return fail("NVN command recording/submission failed");
+    api.nvnQueueSubmitCommands(app.queue.get(), 1, &handle);
     std::vector<uint8_t> pixels;
     const auto extent = app.rend->extent();
-    if (!app.present_and_capture(index, &pixels) || pixels.size() != size_t{extent.width} * extent.height * 4) {
+    const bool captured = app.present_and_capture(index, &pixels);
+    api.nvnDeviceFinalizeCommandHandle(app.device.get(), handle);
+    if (!captured || pixels.size() != size_t{extent.width} * extent.height * 4) {
         const auto stats = app.rend->stats();
         std::fprintf(stderr, "capture: renderer=%ux%u guest=%dx%d bytes=%zu presents=%llu result=%d\n",
                      extent.width, extent.height, app.width, app.height, pixels.size(),
@@ -134,7 +150,7 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     if (nvn::abi::mismatches() || app.validation().errors) return fail("NVN ABI mismatch or Vulkan validation error");
     if (stats.unsupported_ops || stats.missing_handles || stats.unresolved_addresses)
         return fail("NVN replay encountered unsupported operations, missing handles or unresolved GPU addresses");
-    NXLOG_I("android.nvn", "GUEST_NVN_CLEAR_PASS %ux%u pixels=%zu wrong=0 submits=%llu clears=%llu actual_presents=%llu; repeated_buffer_copy/clear_writeback/same_page_dependencies/event_atomics=PASS",
+    NXLOG_I("android.nvn", "GUEST_NVN_CLEAR_PASS %ux%u pixels=%zu wrong=0 submits=%llu clears=%llu actual_presents=%llu",
             app.width, app.height, pixels.size() / 4, static_cast<unsigned long long>(stats.submits),
             static_cast<unsigned long long>(stats.clears), static_cast<unsigned long long>(presentation.presents_succeeded));
     return true;

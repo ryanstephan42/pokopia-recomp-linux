@@ -33,7 +33,7 @@ namespace nxrt::android_gfx {
 
 bool attach_window(ANativeWindow* next, std::string* error) {
     std::lock_guard lock(window_mutex);
-    if (live_surfaces) return fail(error, "destroy the renderer/device before replacing its native window");
+    if (live_surfaces) return fail(error, "suspend/release the Vulkan surface before replacing its native window");
     if (!next) return fail(error, "cannot attach a null native window; use detach_window");
 #ifdef __ANDROID__
     if (ANativeWindow_getWidth(next) <= 0 || ANativeWindow_getHeight(next) <= 0)
@@ -49,7 +49,7 @@ bool attach_window(ANativeWindow* next, std::string* error) {
 
 bool detach_window(std::string* error) {
     std::lock_guard lock(window_mutex);
-    if (live_surfaces) return fail(error, "destroy the renderer/device before detaching its native window");
+    if (live_surfaces) return fail(error, "suspend/release the Vulkan surface before detaching its native window");
 #ifdef __ANDROID__
     if (window) ANativeWindow_release(window);
     window = nullptr;
