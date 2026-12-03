@@ -685,7 +685,7 @@ static void queue_program(const std::array<const ShaderInfo*, 3>& prog, bool fro
 }
 
 void gpl_program(const ShaderInfo* const stages[6], bool covered) {
-    if (!stages || stages[3] || stages[4] || !gpl_active()) return;   // tessellated programs are built whole
+    if (!stages || has_input_attachment(stages[1]) || stages[3] || stages[4] || !gpl_active()) return;   // tessellated programs are built whole
     std::array<const ShaderInfo*, 3> prog = {stages[0], stages[1], stages[2]};
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_stop) return;
@@ -711,7 +711,7 @@ void gpl_program(const ShaderInfo* const stages[6], bool covered) {
 // A command buffer was recorded with this program bound: a draw with it is at most a few frames away. Its shader parts go to the front of
 // the queue (once per program), whether or not they were queued when the game set the shaders.
 void gpl_program_bound(const ShaderInfo* const stages[6]) {
-    if (!stages || !stages[0] || !stages[1] || stages[3] || stages[4] || !gpl_active()) return;
+    if (!stages || !stages[0] || !stages[1] || has_input_attachment(stages[1]) || stages[3] || stages[4] || !gpl_active()) return;
     std::array<const ShaderInfo*, 3> prog = {stages[0], stages[1], stages[2]};
     std::lock_guard<std::mutex> lk(g_mu);
     ++g_stats.prog_bound;
@@ -757,7 +757,7 @@ void queue_exact_locked(const std::string& key, std::function<VkPipeline()> buil
 
 VkPipeline gpl_link(const GraphicsKey& key, const ProgLayout& layout, std::shared_ptr<PipeUpgrade>* up, bool* pending) {
     if (pending) *pending = false;
-    if (!gpl_active()) return VK_NULL_HANDLE;
+    if (key.ordered_color || !gpl_active()) return VK_NULL_HANDLE;
     // stream-out and tessellated draws, and anything without both a vertex and a fragment shader, are built whole
     if (!key.stage[0] || !key.stage[1] || key.xfb || key.patch_control_points || key.tess[0] || key.tess[1]) return VK_NULL_HANDLE;
     NXFT("pipe.link");
@@ -839,7 +839,7 @@ VkPipeline gpl_link(const GraphicsKey& key, const ProgLayout& layout, std::share
 
 namespace {
 bool link_eligible(const GraphicsKey& key) {
-    return key.stage[0] && key.stage[1] && !key.xfb && !key.patch_control_points && !key.tess[0] && !key.tess[1];
+    return key.stage[0] && key.stage[1] && !key.ordered_color && !key.xfb && !key.patch_control_points && !key.tess[0] && !key.tess[1];
 }
 RasterKey raster_of(const GraphicsKey& key) {
     RasterKey r;

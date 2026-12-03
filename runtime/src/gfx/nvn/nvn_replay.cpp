@@ -109,6 +109,8 @@ struct Target {
 
 struct Pass {
     bool open = false;
+    uint8_t ordered_color = 0;
+    VkImageView ordered_view = VK_NULL_HANDLE;
     uint32_t ncolor = 0;
     Target color[8];
     Target depth;
@@ -448,7 +450,8 @@ void end_pass(bool to_pass = false) {
             for (const PendingWrite& w : g_pending) if (w.tex.get() == t) return;
             g_pending.push_back({Ref<Texture>::share(t), l});
         };
-        for (uint32_t i = 0; i < P.ncolor; ++i) remember(P.color[i].tex, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        for (uint32_t i = 0; i < P.ncolor; ++i)
+            remember(P.color[i].tex, P.ordered_color ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         if (!P.depth_ro) remember(P.depth.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     } else {
         memory_barrier(F->cb);
@@ -525,12 +528,13 @@ float attach_targets(bool fix) {
 }
 
 // Starts a pass on the current render targets if none is open for them. False when there is nothing to render to.
-bool ensure_pass(bool depth_ro = false) {
-    if (P.open && targets_match() && P.depth_ro == depth_ro) return true;
+bool ensure_pass(bool depth_ro = false, uint8_t ordered_color = 0) {
+    if (P.open && targets_match() && P.depth_ro == depth_ro && P.ordered_color == ordered_color) return true;
     end_pass(true);
+    const VkImageLayout color_layout = ordered_color ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     if (!g_pending.empty()) {
         bool conflict = false;
-        for (uint32_t i = 0; i < S.ncolor && !conflict; ++i) conflict = pending_conflict(S.color_tex[i].get(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        for (uint32_t i = 0; i < S.ncolor && !conflict; ++i) conflict = pending_conflict(S.color_tex[i].get(), color_layout);
         if (!conflict && S.depth_tex)
             conflict = pending_conflict(S.depth_tex.get(), depth_ro ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         if (conflict) {
@@ -543,6 +547,7 @@ bool ensure_pass(bool depth_ro = false) {
     g_pass_verts = 0;
     const float pass_scale = attach_targets(true);
     P = Pass();
+    P.ordered_color = ordered_color;
     P.depth_ro = depth_ro;
     P.scale = pass_scale;
     VkRenderingAttachmentInfo colors[8] = {};
@@ -557,15 +562,17 @@ bool ensure_pass(bool depth_ro = false) {
         P.color[i] = make_target(t, S.color_view[i], S.color_has_view[i]);
         if (!t || !tex_gpu(t)) continue;
         const bool fresh = tex_layout(t) == VK_IMAGE_LAYOUT_UNDEFINED;
-        tex_transition(t, *F, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        tex_transition(t, *F, color_layout);
         tex_mark_gpu_written(t);
-        VkImageView v = tex_attachment_view(t, P.color[i].level, P.color[i].layer, P.color[i].layers, P.color[i].view_format);
+        VkImageView v = tex_attachment_view(t, P.color[i].level, P.color[i].layer, P.color[i].layers,
+                                           P.color[i].view_format, ordered_color != 0);
         if (!v) continue;
         colors[i].imageView = v;
-        colors[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colors[i].imageLayout = color_layout;
         colors[i].loadOp = fresh ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        P.color_fmt[i] = tex_attachment_format(t, P.color[i].view_format);
+        P.color_fmt[i] = tex_attachment_format(t, P.color[i].view_format, ordered_color != 0);
+        if (ordered_color) P.ordered_view = v;
         const VkExtent3D e = tex_image_extent(t, P.color[i].level);
         extent.width = std::min(extent.width, e.width);
         extent.height = std::min(extent.height, e.height);
@@ -1560,6 +1567,15 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set) {
             binfo.push_back(bi);
             w.pBufferInfo = &binfo.back();
             mix(reinterpret_cast<uint64_t>(bi.buffer)); mix(bi.offset); mix(bi.range);
+        } else if (d.type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+            if (!pl.ordered_color || !P.ordered_color || !P.ordered_view) {
+                note_unsupported("input attachment without an admitted ordered color pass");
+                return VK_NULL_HANDLE;
+            }
+            iinfo.push_back({VK_NULL_HANDLE, P.ordered_view, VK_IMAGE_LAYOUT_GENERAL});
+            w.pImageInfo = &iinfo.back();
+            mix(reinterpret_cast<uint64_t>(P.ordered_view));
+            mix(VK_IMAGE_LAYOUT_GENERAL);
         } else if (d.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             VkDescriptorImageInfo ii = {dummy_sampler(), dummy_view(view_type_for(b), b.image.depth), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             TexResolved r = resolve_texture(d);
@@ -1765,12 +1781,17 @@ void support_for_draw(const ProgLayout& pl, bool compute) {
     g_draw_support = u;
 }
 
-void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
+bool bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
     for (uint32_t set = 0; set < 4; ++set) {
         if (!pl.has_set[set]) continue;
         VkDescriptorSet ds = build_set(pl, set);
-        if (ds) vkCmdBindDescriptorSets(F->cb, bp, pl.layout, set, 1, &ds, 0, nullptr);
+        if (!ds) {
+            NXLOG_E(kTag, "descriptor set %u unavailable; shader execution refused", set);
+            return false;
+        }
+        vkCmdBindDescriptorSets(F->cb, bp, pl.layout, set, 1, &ds, 0, nullptr);
     }
+    return true;
 }
 
 // ---- draws -------------------------------------------------------------------------------------------------------------------
@@ -1850,6 +1871,7 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
     }
     if (!vertex_inputs_supported(key)) return false;
     key.color_count = P.ncolor;
+    key.ordered_color = P.ordered_color;
     if (!P.ncolor && S.stage[kFragment] && !S.stage[kFragment]->refl.outputs.empty()) key.no_out = 1;   // a depth-only pass: no outputs
     if (!key.no_out && device().features().dynamic_rendering_unused_attachments) {
         // the fragment shader may write outputs the pass has no attachment for: they are listed as unused (format UNDEFINED)
@@ -2182,6 +2204,37 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     const ProgLayout* pl = g_pl;
     if (!pl) return false;
+    uint8_t ordered_color = 0;
+    if (pl->ordered_color) {
+        if (!device().features().dynamic_rendering_local_read) {
+            note_unsupported("ordered color requires enabled dynamic rendering local read; classic NVN execution is unverified");
+            return false;
+        }
+        Texture* target = S.ncolor == 1 ? S.color_tex[0].get() : nullptr;
+        const Target view = make_target(target, S.color_view[0], S.color_has_view[0]);
+        if (!target || S.depth_tex || target->b.target != NVN_TEXTURE_TARGET_2D || target->b.samples > 1 ||
+            view.layers != 1 || g_xfb_active || extras::temporal_wanted() || extras::hdr_scene_active()) {
+            note_unsupported("ordered color requires one single-sample 2D layer without depth, stream-out or postprocessing");
+            return false;
+        }
+        if (!tex_gpu_attachment(target) || !tex_has_input_attachment(target)) {
+            note_unsupported("ordered color target lacks native input attachment usage");
+            return false;
+        }
+        const auto* fs = S.stage[kFragment];
+        const auto format = tex_attachment_format(target, view.view_format, true);
+        const auto component = fs->refl.bindings.front().image.component;
+        const bool integer = vk_format_is_integer(format), signed_int = vk_format_is_signed_int(format);
+        if (fs->refl.outputs.size() != 1 || fs->refl.outputs[0].location != 0 ||
+            fs->refl.outputs[0].type != component ||
+            (component == ScalarType::Float ? integer :
+             component == ScalarType::Sint ? (!integer || !signed_int) :
+             component == ScalarType::Uint ? (!integer || signed_int) : true)) {
+            note_unsupported("ordered color shader input/output numeric class does not match the attachment");
+            return false;
+        }
+        ordered_color = 1;
+    }
     if (extras::temporal_wanted()) temporal_gbuffer_note();
     if (g_dirty & (kDesc | kPipe)) {
         g_prog_writes = false;
@@ -2206,7 +2259,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
         scene_upscale_for_draw(*pl);
     }
     if (g_fb_seen || (g_dirty & (kDesc | kPipe))) feedback_prepare(*pl);
-    if (!ensure_pass(g_want_depth_ro)) { log_once("draw-no-target", "draw without a usable render target skipped"); return false; }
+    if (!ensure_pass(g_want_depth_ro, ordered_color)) { log_once("draw-no-target", "draw without a usable render target skipped"); return false; }
     if (g_prog_writes || g_xfb_active) g_pass_unsafe = true;
     const VkPrimitiveTopology topo = vk_topology(mode);
     if ((g_dirty & kPipe) || topo != g_pipe_topo || !g_pipe) {
@@ -2354,7 +2407,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     set_dynamic_state(g_dirty, topo, indexed, index_type);
     if (g_dirty & kDesc) {
         support_for_draw(*pl, false);
-        bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS)) return false;
     }
     if (pl->push_bytes && g_gen_tcs) {
         // the pass-through control shader's tessellation levels (NVN's fixed SetInner/OuterTessellationLevels), every draw: cheap, and
@@ -2795,7 +2848,7 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     g_shadowing = compute_shadows_on();
     g_shadow_uses.clear();
     g_sh_barrier = g_sh_copied = false;
-    bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
+    if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE)) return;
     if (g_sh_copied) {
         memory_barrier(F->cb);     // the copies into the shadows before the dispatch reads them
         gstamp("shadow in");

@@ -116,6 +116,7 @@ struct DeviceFeatures {
     bool fragment_shader_interlock = false, depth_clip_control = false, depth_clip_enable = false, custom_border_color = false;
     bool fragment_shader_sample_interlock = false, fragment_shader_shading_rate_interlock = false;
     bool raster_order_color_attachment_access = false;
+    bool dynamic_rendering_local_read = false;
     bool extended_dynamic_state3 = false, vertex_input_dynamic_state = false;
     bool graphics_pipeline_library = false;   // VK_EXT_graphics_pipeline_library (pipelines linked from separately compiled parts, S24)
     bool external_memory_host = false, push_descriptor = false;

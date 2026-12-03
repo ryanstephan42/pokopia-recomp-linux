@@ -575,6 +575,9 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     };
     VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT aroa = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR alr = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+    const bool x_lr = add_ext(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME, &alr);
     const bool x_roa = add_ext(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &aroa) ||
                        add_ext(VK_ARM_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &aroa);
     const bool x_fsi = add_ext(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, &afsi);
@@ -650,6 +653,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.fragment_shader_sample_interlock = x_fsi && afsi.fragmentShaderSampleInterlock;
     features_.fragment_shader_shading_rate_interlock = x_fsi && afsi.fragmentShaderShadingRateInterlock;
     features_.raster_order_color_attachment_access = x_roa && aroa.rasterizationOrderColorAttachmentAccess;
+    features_.dynamic_rendering_local_read = x_lr && alr.dynamicRenderingLocalRead;
     features_.depth_clip_control = x_dcc && adcc.depthClipControl;
     features_.depth_clip_enable = x_dce && adce.depthClipEnable;
     features_.custom_border_color = x_cbc && acbc.customBorderColors && acbc.customBorderColorWithoutFormat;

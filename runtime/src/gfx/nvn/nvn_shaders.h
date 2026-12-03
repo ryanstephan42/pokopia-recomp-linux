@@ -84,6 +84,7 @@ enum class DescriptorType : uint32_t {
     StorageTexelBuffer = 5,
     UniformBuffer = 6,
     StorageBuffer = 7,
+    InputAttachment = 10,
 };
 
 enum class ScalarType : uint8_t { Other, Float, Sint, Uint, Bool };
@@ -241,6 +242,13 @@ struct ShaderInfo {
     // program's pipeline layout then has that range for this stage. 0 = none (every translated shader).
     uint32_t push_bytes = 0;
 };
+
+inline bool has_input_attachment(const ShaderInfo* shader) {
+    if (shader)
+        for (const auto& binding : shader->refl.bindings)
+            if (binding.type == DescriptorType::InputAttachment) return true;
+    return false;
+}
 
 // Builds a ShaderInfo from a code block, its control section and the SPIR-V words (no I/O). `resources` = the
 // block's results.tsv resources column, or null (storage buffer c[0] offsets then stay -1).

@@ -173,6 +173,16 @@ uint64_t GraphicsKey::hash() const {
     return h;
 }
 
+static bool ordered_color_state(const ShaderInfo* shader, VkPipelineColorBlendStateCreateInfo& blend, std::string& error) {
+    VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.inputAttachmentCount = subpass.colorAttachmentCount = 1;
+    subpass.pInputAttachments = subpass.pColorAttachments = &reference;
+    return gfx::configure_ordered_color_attachment(shader->spirv, device().features(), VK_SAMPLE_COUNT_1_BIT,
+                                                   subpass, blend, error);
+}
+
 // A module for SPIR-V words. The translator declares OpCapability Float64 in every module although no module uses a 64-bit float;
 // devices without shaderFloat64 (Intel iGPUs) reject that, so the capability is dropped when no OpTypeFloat 64 exists.
 static VkShaderModule create_module(const std::vector<uint32_t>& words, const char* what) {
@@ -387,6 +397,36 @@ const ProgLayout* prog_layout(const ShaderInfo* const stages[6]) {
     if (it != g_layouts.end()) return &it->second;
 
     ProgLayout pl;
+    pl.ordered_color = has_input_attachment(stages[1]);
+    if (pl.ordered_color && !config_get_bool("nvn", "ordered_color", false)) {
+        NXLOG_E(kTag, "ordered color shader refused: explicitly enable [nvn] ordered_color for already-lowered shaders");
+        return nullptr;
+    }
+    for (int st = 0; st < 6; ++st) {
+        if (!stages[st]) continue;
+        if ((st != 1 && has_input_attachment(stages[st])) ||
+            (pl.ordered_color && st != 0 && st != 1)) {
+            NXLOG_E(kTag, "ordered color program requires only vertex and fragment stages");
+            return nullptr;
+        }
+        if (pl.ordered_color && st == 0)
+            for (const auto& binding : stages[st]->refl.bindings)
+                if (binding.used) {
+                    NXLOG_E(kTag, "ordered color vertex resources are not admitted");
+                    return nullptr;
+                }
+    }
+    if (pl.ordered_color) {
+        VkPipelineColorBlendAttachmentState attachment{};
+        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blend.attachmentCount = 1;
+        blend.pAttachments = &attachment;
+        std::string error;
+        if (!ordered_color_state(stages[1], blend, error)) {
+            NXLOG_E(kTag, "ordered color shader refused: %s", error.c_str());
+            return nullptr;
+        }
+    }
     std::map<std::pair<uint32_t, uint32_t>, size_t> index;
     for (int st = 0; st < 6; ++st) {
         const ShaderInfo* s = stages[st];
@@ -651,6 +691,20 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
     cb.logicOp = static_cast<VkLogicOp>(key.logic_op);
     cb.attachmentCount = key.color_count;
     cb.pAttachments = cba;
+    if (key.ordered_color) {
+        std::string error;
+        if (!layout.ordered_color || key.ordered_color != 1 || key.color_count != 1 || key.samples != 1 || key.alpha_to_coverage ||
+            key.depth_format || key.stencil_format || key.xfb || key.no_out || key.dual_src ||
+            key.tess[0] || key.tess[1] || key.stage[2] ||
+            !device().features().dynamic_rendering_local_read ||
+            !ordered_color_state(key.stage[1], cb, error)) {
+            NXLOG_E(kTag, "ordered color pipeline refused: %s", error.empty() ? "unsupported pipeline shape" : error.c_str());
+            return VK_NULL_HANDLE;
+        }
+    } else if (layout.ordered_color) {
+        NXLOG_E(kTag, "input attachment program requires an ordered color pipeline");
+        return VK_NULL_HANDLE;
+    }
 
     VkFormat cf[8];
     for (uint32_t i = 0; i < key.color_count && i < 8; ++i) cf[i] = static_cast<VkFormat>(key.color_format[i]);

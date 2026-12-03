@@ -682,6 +682,9 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     add(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     add(VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!g->depth && !is_block_format(chosen)) add(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if ((usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && config_get_bool("nvn", "ordered_color", false) &&
+        device().features().raster_order_color_attachment_access && device().features().dynamic_rendering_local_read)
+        add(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
     if (g->depth) add(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     // The console reads and writes any colour texture through an image handle; the builder's IMAGE flag is a hint the game does not always
     // set (the froxel volume of the fog is written by a vertex shader without it). Every uncompressed colour image therefore keeps the
@@ -1087,12 +1090,14 @@ VkImageView view_for(TexGpu& g, VkImageViewType type, uint32_t base_level, uint3
     // A view takes the usages of its image; a format of the view that cannot do one of them (an sRGB view cannot be stored to) restricts it.
     VkImageViewUsageCreateInfo uc = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
     {
-        constexpr VkImageUsageFlags kViewUsages = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        constexpr VkImageUsageFlags kViewUsages = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
         const auto fp = device().format_properties(fmt);
         VkImageUsageFlags u = g.usage & kViewUsages;
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) u &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u &= ~VK_IMAGE_USAGE_STORAGE_BIT;
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) u &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) u &= ~VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
         if (u != (g.usage & kViewUsages) && !(aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
             uc.usage = u;
             vi.pNext = &uc;
@@ -2030,22 +2035,30 @@ VkImageView tex_sampled_view(Texture* t, const ViewRequest& req) {
     return view_for(*g, req.type, bl, nl, bly, nly, fmt, asp, req.swizzle);
 }
 
-VkImageView tex_attachment_view(Texture* t, uint32_t level, uint32_t layer, uint32_t layer_count, VkFormat view_format) {
+VkImageView tex_attachment_view(Texture* t, uint32_t level, uint32_t layer, uint32_t layer_count, VkFormat view_format, bool raw_format) {
     TexGpu* g = tex_or_null(t);
     if (!g) return VK_NULL_HANDLE;
     if (level >= g->levels) return bad_view(*t, "attachment level out of range");
     const uint32_t total_layers = g->type == VK_IMAGE_TYPE_3D ? g->base.depth : g->layers;
     const uint32_t n = layer_count > 1 ? layer_count : 1;
     if (layer >= total_layers || layer + n > total_layers) return bad_view(*t, "attachment layers out of range");
-    const VkFormat fmt = attachment_format_of(*g, promoted_view_format(*g, view_format));
+    const VkFormat requested = promoted_view_format(*g, view_format);
+    const VkFormat fmt = raw_format ? (requested == VK_FORMAT_UNDEFINED ? g->format : requested) : attachment_format_of(*g, requested);
     if (!format_view_ok(*g, fmt)) return bad_view(*t, "attachment format is not compatible with the image");
     const VkImageViewType type = n > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     return view_for(*g, type, level, 1, layer, n, fmt, g->aspect, kIdentity);
 }
 
-VkFormat tex_attachment_format(Texture* t, VkFormat view_format) {
+VkFormat tex_attachment_format(Texture* t, VkFormat view_format, bool raw_format) {
     TexGpu* g = tex_or_null(t);
-    return g ? attachment_format_of(*g, promoted_view_format(*g, view_format)) : VK_FORMAT_UNDEFINED;
+    if (!g) return VK_FORMAT_UNDEFINED;
+    const VkFormat requested = promoted_view_format(*g, view_format);
+    return raw_format ? (requested == VK_FORMAT_UNDEFINED ? g->format : requested) : attachment_format_of(*g, requested);
+}
+
+bool tex_has_input_attachment(Texture* t) {
+    TexGpu* g = tex_or_null(t);
+    return g && (g->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) != 0;
 }
 
 bool tex_has_storage(Texture* t) {

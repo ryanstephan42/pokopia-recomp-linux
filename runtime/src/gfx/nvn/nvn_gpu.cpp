@@ -251,10 +251,12 @@ VkDescriptorPool new_dpool() {
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1u << 12},
         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1u << 10},
         {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1u << 10},
+        {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1u << 10},
     };
     VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     ci.maxSets = 1u << 14;
     ci.poolSizeCount = sizeof(sizes) / sizeof(sizes[0]);
+    if (!config_get_bool("nvn", "ordered_color", false)) --ci.poolSizeCount;
     ci.pPoolSizes = sizes;
     VkDescriptorPool p = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(g->dev->device(), &ci, nullptr, &p) != VK_SUCCESS) return VK_NULL_HANDLE;

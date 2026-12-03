@@ -554,7 +554,9 @@ bool reflect_spirv(const uint32_t* words, size_t count, ShaderReflection& out, s
         } else if (t->op == OpTypeImage) {
             b.image = image_shape(t);
             bool storage = b.image.sampled == 2;
-            if (b.image.dim == kDimBuffer)
+            if (b.image.dim == 6)
+                b.type = DescriptorType::InputAttachment;
+            else if (b.image.dim == kDimBuffer)
                 b.type = storage ? DescriptorType::StorageTexelBuffer : DescriptorType::UniformTexelBuffer;
             else
                 b.type = storage ? DescriptorType::StorageImage : DescriptorType::SampledImage;

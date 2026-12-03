@@ -447,7 +447,7 @@ ASTC library in that check was the normal Release build). The complete
 `pokopia_graphics` guest/NVN shared library cross-linked for Android 28,
 ARM64-v8a with NDK `28.1.13356709`; this is a build result, not a phone run.
 
-### Conservative fragment ordering (prepared path)
+### Conservative fragment ordering (opt-in local-read path)
 
 The production Device queries/enables EXT rasterization-order attachment access,
 or its ARM alias, when advertised. It exposes color attachment ordering separately
@@ -473,20 +473,30 @@ corresponding enabled device features. A native storage-image/SSBO interlock
 request is explicitly refused before module creation when unavailable; color
 attachment ordering cannot substitute for it.
 
-This prepares a real framebuffer-only ordering route, **not an automatic NVN
-interlock fallback**. No guest shader has been inspected or lowered into it.
-The helper uses a classic render pass/subpass; current NVN pipelines use dynamic
-rendering, so guest use also needs an explicit render-pass/local-read integration.
-General storage-resource emulation, shader translation, multisample/depth
-specializations, Adreno execution, game frames and performance remain unproved.
-No universally correct arbitrary-storage fallback is claimed.
+Production NVN replay admits this framebuffer-only route only with explicit
+`[nvn] ordered_color = true` / `NXRT_NVN_ORDERED_COLOR=1` and enabled
+`VK_KHR_dynamic_rendering_local_read`. It binds the actual attachment view as
+the input descriptor in GENERAL layout, preserves exact numeric format for
+this route, and keeps ordinary translated-shader format aliases unchanged.
+Ordered programs bypass incompatible GPL prebuilds. Normal shaders retain
+upstream behavior; upstream `579ee5b` disables interlock during translation,
+explicitly accepting lost ordering for rare shaders. Zero emitted native
+interlock declarations therefore do not establish zero guest requirements.
+
+This is **not automatic guest interlock lowering**. Without dynamic local read,
+NVN explicitly refuses the ordered draw. A bounded classic-render-pass
+integration experiment produced all-zero SwiftShader pixels despite clean
+validation and was removed; the standalone classic helper remains available,
+but is not proof of correct NVN classic replay. General storage emulation,
+guest lowering, multisample/depth specializations, Adreno ordered execution,
+game frames and performance remain unproved.
 
 Build and run the owned fixture from the repository root, selecting software
 ICDs explicitly (SDK paths below are local examples):
 
 ```sh
-flock /tmp/pokopia-heavy.lock cmake --build android/build/graphics-host \
-  --target pokopia_fragment_ordering_probe pokopia_nvn_device_caps_tests -j2
+flock -w 900 /tmp/pokopia-light.lock cmake --build android/build/graphics-host \
+  --target pokopia_fragment_ordering_probe pokopia_ordered_nvn_probe pokopia_nvn_device_caps_tests -j2
 ctest --test-dir android/build/graphics-host \
   -R '^android_nvn_device_capabilities$' --output-on-failure
 VULKAN=/home/r/Android/Sdk/emulator/lib64/vulkan
@@ -494,7 +504,7 @@ for driver in lvp vk_swiftshader; do
   env -u DISPLAY -u WAYLAND_DISPLAY \
     VK_DRIVER_FILES="$VULKAN/${driver}_icd.json" LD_LIBRARY_PATH="$VULKAN" \
     VK_LAYER_PATH="$VULKAN/layers" VK_LOADER_LAYERS_DISABLE='~implicit~' \
-    LP_NUM_THREADS=2 flock /tmp/pokopia-heavy.lock \
+    LP_NUM_THREADS=2 flock -w 900 /tmp/pokopia-light.lock \
     android/build/graphics-host/pokopia_fragment_ordering_probe
 done
 ```
@@ -508,6 +518,18 @@ unsupported storage, malformed modules, missing features and rejected attachment
 states. LVP passed attachment ordering and native ordered pixel-interlock/SSBO
 readback. SwiftShader passed attachment ordering and explicitly refused native
 storage interlock. Both had zero Vulkan validation warnings/errors.
+
+`pokopia_ordered_nvn_probe` additionally exercises the actual NVN program,
+descriptor/pipeline/texture/replay and copy-to-guest-buffer path. Set explicit
+software ICD and owned empty `NXRT_NVN_SHADER_CACHE` / `NXRT_NVN_CORPUS`
+directories, `NXRT_NVN_POOL_IMPORT=off`, `NXRT_NVN_GPL_ASYNC=0`,
+`NXRT_NVN_PASS_BARRIERS=tracked`, and empty pipeline-cache/key paths.
+It enables the opt-in only for its owned shaders. LVP checks 24 exact images
+per backend lifetime, fresh initialization, ordinary/ordered transitions and
+two-target refusal across two lifetimes. SwiftShader checks explicit refusal
+before drawing; it does not claim ordered NVN pixels. `--disabled` checks that
+the closed opt-in actually rejects an owned draw. Both routes require zero
+Vulkan validation warnings/errors and observe the actual rendering calls.
 
 ### Explicit memory milestones
 
