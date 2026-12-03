@@ -74,6 +74,8 @@ bool is_mapped(uint64_t addr, uint64_t size);                // every byte of th
 #ifndef _WIN32
 // Validate owned writable pages and copy while excluding protection/unmap changes.
 bool copy_to_guest(uint64_t addr, const void* source, uint64_t size);
+// Validate the full owned readable range before touching the destination; no borrow escapes.
+bool copy_from_guest(uint64_t addr, void* destination, uint64_t size);
 // Short atomic accesses under the owned-page lock; no pointer or mapping borrow escapes.
 // Loads require readable pages, stores require writable pages. Failure leaves value/memory unchanged.
 bool atomic_load_u32(uint64_t addr, uint32_t& value);

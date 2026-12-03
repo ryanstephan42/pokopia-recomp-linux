@@ -243,6 +243,31 @@ uint32_t start_mutex_waiter(MutexWait& wait, int prio = 44) {
 }
 
 #ifndef _WIN32
+NXTEST(guest_buffer_copy_checks_the_full_read_range_without_partial_output) {
+    Scope scope;
+    namespace memory = nxrt::mem;
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t address = memory::alloc_kernel(2 * page);
+    REQUIRE(address != 0);
+    const uint64_t crossing = address + page - 4;
+    constexpr uint64_t expected = 0x123456789abcdef0ull;
+    REQUIRE(memory::copy_to_guest(crossing, &expected, sizeof(expected)));
+    REQUIRE(memory::protect(address + page, page, memory::Prot::R));
+    uint64_t copied = 0;
+    REQUIRE(memory::copy_from_guest(crossing, &copied, sizeof(copied)));
+    CHECK_EQ(copied, expected);
+    REQUIRE(memory::protect(address + page, page, memory::Prot::None));
+    copied = 42;
+    CHECK(!memory::copy_from_guest(crossing, &copied, sizeof(copied)));
+    CHECK_EQ(copied, 42ull);
+    REQUIRE(memory::decommit(address + page, page));
+    CHECK(!memory::copy_from_guest(crossing, &copied, sizeof(copied)));
+    CHECK_EQ(copied, 42ull);
+    CHECK(!memory::copy_from_guest(std::numeric_limits<uint64_t>::max() - 3, &copied, sizeof(copied)));
+    CHECK_EQ(copied, 42ull);
+    CHECK(!memory::copy_from_guest(address, nullptr, 1));
+}
+
 NXTEST(guest_word_atomics_use_owned_page_permissions_not_query_metadata) {
     Scope scope;
     namespace memory = nxrt::mem;

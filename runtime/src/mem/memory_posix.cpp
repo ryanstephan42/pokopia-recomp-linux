@@ -595,6 +595,13 @@ bool copy_to_guest(uint64_t addr, const void* source, uint64_t size) {
     if (size) std::memcpy(pointer(addr), source, size);
     return true;
 }
+bool copy_from_guest(uint64_t addr, void* destination, uint64_t size) {
+    std::lock_guard lock(g_mutex);
+    if ((size && !destination) || !accessible_locked(addr, size, false))
+        return fail("copy_from_guest", "range is not owned, committed readable memory or destination is null");
+    if (size) std::memcpy(destination, pointer(addr), size);
+    return true;
+}
 bool atomic_load_u32(uint64_t addr, uint32_t& value) {
     std::lock_guard lock(g_mutex);
     if ((addr & 3) || !accessible_locked(addr, sizeof(uint32_t), false)) return false;
