@@ -20,6 +20,23 @@ void add(const std::string& name, ipc::ServiceFactory f);
 // Convenience for "a service made of a command table": builds a Service named `name`, lets `setup` add its commands.
 std::shared_ptr<ipc::Service> make_iface(const char* name, const std::function<void(ipc::Service&)>& setup);
 
+// Opt-in buffer selection for checked POSIX services: retain a null/nonempty primary descriptor so validation can reject it.
+// Empty A/B descriptors still select X/C, as the legacy Request helpers do. These functions do not validate or borrow memory.
+inline ipc::Buffer input_buffer_for_access(const ipc::Request& req, size_t n) {
+#ifdef _WIN32
+    return req.in_buf(n);
+#else
+    return n < req.a.size() && (req.a[n].addr || req.a[n].size) ? req.a[n] : (n < req.x.size() ? req.x[n] : ipc::Buffer{});
+#endif
+}
+inline ipc::Buffer output_buffer_for_access(const ipc::Request& req, size_t n) {
+#ifdef _WIN32
+    return req.out_buf(n);
+#else
+    return n < req.b.size() && (req.b[n].addr || req.b[n].size) ? req.b[n] : (n < req.c.size() ? req.c[n] : ipc::Buffer{});
+#endif
+}
+
 // Forwards one stored vibration value to the sink registered with nxrt::hid::set_vibration_sink (input_source.cpp). npad_slot is the input
 // slot (0..9), hand 0 = left or the only device, 1 = right. Does nothing when no sink is registered.
 void vibration_dispatch(uint32_t npad_slot, int hand, const nxrt::hid::VibrationValue& v);

@@ -549,6 +549,17 @@ Screenshot IPC uses zlib (the host/NDK library) instead of WIC to write real
 absolute writable app-private directory; POSIX relative paths use the working
 directory, not Android's `app_process` executable location. Upstream's logged
 zero-entry response on missing image data or host write failure is preserved.
+POSIX snapshots the required RGBA bytes from owned readable guest pages before
+filesystem/compression work. Null nonempty or inaccessible image buffers return
+`kInvalidAddress` without creating an album directory or photo.
+
+PL's three priority arrays are validated together before any is written, under
+the memory backend's protection/unmap lock. Misc empty lists and the existing
+Opus silence fallback use checked zeroing; Opus header/TOC reads use host
+snapshots. Unowned, protected or cross-boundary accessed spans fail explicitly
+without partial output. This does not serialize ordinary guest CPU stores.
+Windows and the legacy `services.h` buffer helpers are unchanged; this is a
+bounded service port, not a claim that every legacy service buffer is checked.
 
 The keyboard question/answer broker is portable and remains default-off.
 An actual host UI must enable it, poll `swkbdui::pending`, and submit text or

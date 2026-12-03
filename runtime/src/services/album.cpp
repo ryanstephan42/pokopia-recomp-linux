@@ -27,6 +27,7 @@
 
 #include "nxrt/config.h"
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "services_internal.h"
 
 #ifdef _WIN32
@@ -206,8 +207,12 @@ namespace {
 ipc::Buffer image_buffer(const Request& req) {
     ipc::Buffer best;
     for (size_t i = 0; i < 4; ++i) {
-        const ipc::Buffer b = req.in_buf(i);
+        const ipc::Buffer b = input_buffer_for_access(req, i);
+#ifdef _WIN32
         if (b.addr && b.size > best.size) best = b;
+#else
+        if (b.size > best.size) best = b;
+#endif
     }
     return best;
 }
@@ -223,6 +228,12 @@ uint32_t save_screenshot(Request& req, Response& rsp) {
         h = 1080;
     }
     uint8_t entry[kEntrySize] = {};
+#ifndef _WIN32
+    if (img.size && !img.addr) {
+        NXLOG_W("caps", "SaveScreenShot (cmd %u): null image buffer", req.cmd);
+        return kernel::kInvalidAddress;
+    }
+#endif
     if (!img.addr || img.size < static_cast<uint64_t>(w) * h * 4) {
         NXLOG_W("caps", "SaveScreenShot (cmd %u): image buffer of %llu bytes is too small for %ux%u RGBA8: not saved", req.cmd,
                 static_cast<unsigned long long>(img.size), w, h);
@@ -230,6 +241,16 @@ uint32_t save_screenshot(Request& req, Response& rsp) {
         return 0;
     }
 
+#ifdef _WIN32
+    const auto* rgba = reinterpret_cast<const uint8_t*>(img.addr);
+#else
+    std::vector<uint8_t> snapshot(size_t(w) * h * 4);
+    if (!mem::copy_from_guest(img.addr, snapshot.data(), snapshot.size())) {
+        NXLOG_W("caps", "SaveScreenShot (cmd %u): image is not owned readable guest memory", req.cmd);
+        return kernel::kInvalidAddress;
+    }
+    const auto* rgba = snapshot.data();
+#endif
     const auto now = std::chrono::system_clock::now();
     const std::time_t t = std::chrono::system_clock::to_time_t(now);
     const int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
@@ -253,7 +274,7 @@ uint32_t save_screenshot(Request& req, Response& rsp) {
     const auto utf8_file = file.u8string();
     const std::string file_name(utf8_file.begin(), utf8_file.end());
     std::string why;
-    if (!album_write_png(file, reinterpret_cast<const uint8_t*>(img.addr), w, h, &why)) {
+    if (!album_write_png(file, rgba, w, h, &why)) {
         // Reported as saved: a failure would make the game show the error applet for what is a host disk problem.
         NXLOG_E("caps", "SaveScreenShot (cmd %u): writing %s failed: %s", req.cmd, file_name.c_str(), why.c_str());
         rsp.out.insert(rsp.out.end(), entry, entry + sizeof entry);

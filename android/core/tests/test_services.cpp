@@ -278,6 +278,11 @@ NXTEST(pl_serves_tracked_open_font_in_all_slots) {
     auto system = nxsvc::connect("pl:s");
     REQUIRE(system.valid());
     CHECK(system.call(6, output).ok());
+    const auto pointers = nxsvc::Args().u64(0).buf_b(nullptr, 0).buf_b(nullptr, 0).buf_b(nullptr, 0)
+        .buf_c(arrays, 24).buf_c(arrays + 24, 24).buf_c(arrays + 48, 24);
+    auto from_pointers = system.call(6, pointers);
+    CHECK(from_pointers.ok());
+    CHECK_EQ(from_pointers.get<uint32_t>(4), 6u);
     auto invalid_type = pl.call(2, nxsvc::Args().u32(6));
     CHECK(invalid_type.ok());
     CHECK_EQ(invalid_type.get<uint32_t>(0), 0u);
@@ -309,6 +314,82 @@ NXTEST(pl_missing_open_font_does_not_load_console_dump) {
     }
 }
 
+NXTEST(pl_rejects_bad_destinations_without_partial_array_publication) {
+    Environment env;
+    config_set("pl", "font_dir", NXRT_TEST_FONT_DIR);
+    services::register_pl();
+    auto pl = nxsvc::connect("pl:u");
+    REQUIRE(pl.valid());
+    std::array<uint8_t*, 3> arrays;
+    for (auto& array : arrays) {
+        array = guest_buffer(2 * mem::kPage);
+        REQUIRE(array != nullptr);
+        std::memset(array, 0xEE, 2 * mem::kPage);
+    }
+    for (uint32_t cmd : {5u, 6u}) {
+        for (size_t bad = 0; bad < arrays.size(); ++bad) {
+            for (int kind = 0; kind < 4; ++kind) {
+                auto destinations = arrays;
+                const auto address = reinterpret_cast<uint64_t>(arrays[bad]);
+                if (kind == 0) destinations[bad] = nullptr;
+                if (kind == 1) destinations[bad] = reinterpret_cast<uint8_t*>(1);
+                if (kind == 2) REQUIRE(mem::protect(address, mem::kPage, mem::Prot::R));
+                if (kind == 3) {
+                    destinations[bad] += mem::kPage - 4;
+                    REQUIRE(mem::protect(address + mem::kPage, mem::kPage, mem::Prot::None));
+                }
+                auto reply = pl.call(cmd, nxsvc::Args().u64(0)
+                    .buf_b(destinations[0], 24).buf_b(destinations[1], 24).buf_b(destinations[2], 24));
+                CHECK_EQ(reply.result, kernel::kInvalidAddress);
+                CHECK(reply.copy.empty() && reply.move.empty());
+                REQUIRE(mem::protect(address, 2 * mem::kPage, mem::Prot::RW));
+                for (auto* array : arrays)
+                    CHECK(std::all_of(array, array + 2 * mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+            }
+        }
+    }
+}
+
+NXTEST(misc_empty_lists_reject_unwritable_spans_without_partial_zeroing) {
+    Environment env;
+    uint8_t* buffer = guest_buffer(2 * mem::kPage);
+    REQUIRE(buffer != nullptr);
+    const auto address = reinterpret_cast<uint64_t>(buffer);
+    struct List { const char* name; uint32_t command; bool child; };
+    for (const auto& entry : {List{"caps:u", 142, false}, List{"mii:u", 3, true},
+                             List{"nfc:user", 404, true}, List{"nfp:user", 2, true}}) {
+        auto service = nxsvc::connect(entry.name);
+        REQUIRE(service.valid());
+        if (entry.child) {
+            auto made = service.call(0);
+            REQUIRE(made.ok());
+            service = service.sub(made);
+            REQUIRE(service.valid());
+        }
+        for (int kind = 0; kind < 4; ++kind) {
+            std::memset(buffer, 0xEE, 2 * mem::kPage);
+            uint8_t* destination = buffer;
+            if (kind == 0) destination = nullptr;
+            if (kind == 1) destination = reinterpret_cast<uint8_t*>(1);
+            if (kind == 2) REQUIRE(mem::protect(address, mem::kPage, mem::Prot::R));
+            if (kind == 3) {
+                destination += mem::kPage - 4;
+                REQUIRE(mem::protect(address + mem::kPage, mem::kPage, mem::Prot::None));
+            }
+            auto reply = service.call(entry.command, nxsvc::Args().buf_b(destination, 24));
+            CHECK_EQ(reply.result, kernel::kInvalidAddress);
+            REQUIRE(mem::protect(address, 2 * mem::kPage, mem::Prot::RW));
+            CHECK(std::all_of(buffer, buffer + 2 * mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+        }
+        CHECK(service.call(entry.command, nxsvc::Args().buf_b(buffer, 24)).ok());
+        CHECK(std::all_of(buffer, buffer + 24, [](uint8_t v) { return v == 0; }));
+        std::memset(buffer, 0xEE, 24);
+        CHECK(service.call(entry.command, nxsvc::Args().buf_b(nullptr, 0).buf_c(buffer, 24)).ok());
+        CHECK(std::all_of(buffer, buffer + 24, [](uint8_t v) { return v == 0; }));
+        CHECK(service.call(entry.command).ok());
+    }
+}
+
 NXTEST(album_saves_decodable_rgb_png_and_returns_upstream_entry) {
     Environment env;
     Directory dir;
@@ -326,6 +407,7 @@ NXTEST(album_saves_decodable_rgb_png_and_returns_upstream_entry) {
         image[i * 4 + 2] = 0xA7;
         image[i * 4 + 3] = 0; // alpha is deliberately ignored, not premultiplied
     }
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(image), width * height * 4, mem::Prot::R));
     const auto args = nxsvc::Args().u32(0).pad(0x3C).u32(0).align(8).u64(0)
         .buf_a(application, 0x404).buf_a(image, width * height * 4);
     auto saved = album.call(205, args);
@@ -385,6 +467,75 @@ NXTEST(album_saves_decodable_rgb_png_and_returns_upstream_entry) {
     CHECK(short_image.ok());
     CHECK_EQ(short_image.get<uint64_t>(0), 0u);
     CHECK_EQ(short_image.get<uint8_t>(0x1F), 0u);
+}
+
+NXTEST(hwopus_silence_fallback_snapshots_input_and_checks_output) {
+    Environment env;
+    auto manager = nxsvc::connect("hwopus");
+    REQUIRE(manager.valid());
+    uint8_t* input = guest_buffer(2 * mem::kPage);
+    uint8_t* output = guest_buffer(2 * mem::kPage);
+    REQUIRE(input && output);
+    const uint32_t parameters[] = {48000, 2};
+    std::memcpy(input, parameters, sizeof parameters);
+    auto opened = manager.call(4, nxsvc::Args().buf_a(input, sizeof parameters));
+    REQUIRE(opened.ok());
+    auto decoder = manager.sub(opened);
+    REQUIRE(decoder.valid());
+    const uint8_t packet[] = {0, 0, 0, 2, 0, 0, 0, 0, 0x83, 3};
+    std::memcpy(input, packet, sizeof packet);
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input), mem::kPage, mem::Prot::R));
+    std::memset(output, 0xEE, 24);
+    auto decoded = decoder.call(8, nxsvc::Args().buf_a(input, sizeof packet).buf_b(output, 24));
+    CHECK(decoded.ok());
+    CHECK_EQ(decoded.get<uint32_t>(0), sizeof packet);
+    CHECK_EQ(decoded.get<uint32_t>(4), 6u);
+    CHECK(std::all_of(output, output + 24, [](uint8_t v) { return v == 0; }));
+    auto pointers = decoder.call(8, nxsvc::Args().buf_a(nullptr, 0).buf_x(input, sizeof packet)
+        .buf_b(nullptr, 0).buf_c(output, 24));
+    CHECK(pointers.ok());
+    CHECK_EQ(pointers.get<uint32_t>(0), sizeof packet);
+    CHECK_EQ(pointers.get<uint32_t>(4), 6u);
+
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input) + mem::kPage, mem::kPage, mem::Prot::None));
+    for (const void* source : {static_cast<const void*>(nullptr), reinterpret_cast<const void*>(1),
+                               static_cast<const void*>(input + mem::kPage - 4)}) {
+        std::memset(output, 0xEE, 24);
+        auto refused = decoder.call(8, nxsvc::Args().buf_a(source, sizeof packet).buf_b(output, 24));
+        CHECK_EQ(refused.result, kernel::kInvalidAddress);
+        CHECK(std::all_of(output, output + 24, [](uint8_t v) { return v == 0xEE; }));
+        auto bad_parameters = manager.call(4, nxsvc::Args().buf_a(source, sizeof parameters));
+        CHECK_EQ(bad_parameters.result, kernel::kInvalidAddress);
+        CHECK(bad_parameters.move.empty());
+    }
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(output) + mem::kPage, mem::kPage, mem::Prot::None));
+    std::memset(output + mem::kPage - 4, 0xEE, 4);
+    CHECK_EQ(decoder.call(8, nxsvc::Args().buf_a(input, sizeof packet)
+        .buf_b(output + mem::kPage - 4, 24)).result, kernel::kInvalidAddress);
+    CHECK(std::all_of(output + mem::kPage - 4, output + mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+}
+
+NXTEST(album_rejects_unreadable_images_before_filesystem_side_effects) {
+    Environment env;
+    Directory dir;
+    REQUIRE(!dir.path.empty());
+    const auto output = dir.path / "photos";
+    config_set("album", "dir", output.string().c_str());
+    auto album = nxsvc::connect("caps:su");
+    REQUIRE(album.valid());
+    constexpr size_t image_bytes = 1280 * 720 * 4;
+    uint8_t* image = guest_buffer(image_bytes);
+    REQUIRE(image != nullptr);
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(image) + image_bytes - mem::kPage, mem::kPage, mem::Prot::None));
+    for (uint32_t cmd : {203u, 205u, 210u}) {
+        for (const void* source : {static_cast<const void*>(nullptr), reinterpret_cast<const void*>(1),
+                                   static_cast<const void*>(image)}) {
+            auto reply = album.call(cmd, nxsvc::Args().u32(0).pad(0x4C).buf_a(source, image_bytes));
+            CHECK_EQ(reply.result, kernel::kInvalidAddress);
+            CHECK(reply.copy.empty() && reply.move.empty());
+            CHECK(!std::filesystem::exists(output));
+        }
+    }
 }
 
 NXTEST(keyboard_broker_returns_only_matching_answers_and_cancellation) {

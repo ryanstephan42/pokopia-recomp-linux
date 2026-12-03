@@ -595,6 +595,22 @@ bool copy_to_guest(uint64_t addr, const void* source, uint64_t size) {
     if (size) std::memcpy(pointer(addr), source, size);
     return true;
 }
+bool copy_to_guest(std::span<const GuestWrite> writes) {
+    std::lock_guard lock(g_mutex);
+    for (const auto& write : writes)
+        if ((write.size && !write.source) || !accessible_locked(write.addr, write.size, true))
+            return fail("copy_to_guest batch", "destination is not owned writable memory or source is null; nothing copied");
+    for (const auto& write : writes)
+        if (write.size) std::memcpy(pointer(write.addr), write.source, write.size);
+    return true;
+}
+bool zero_guest(uint64_t addr, uint64_t size) {
+    std::lock_guard lock(g_mutex);
+    if (!accessible_locked(addr, size, true))
+        return fail("zero_guest", "range is not owned, committed writable memory; nothing cleared");
+    if (size) std::memset(pointer(addr), 0, size);
+    return true;
+}
 bool copy_from_guest(uint64_t addr, void* destination, uint64_t size) {
     std::lock_guard lock(g_mutex);
     if ((size && !destination) || !accessible_locked(addr, size, false))

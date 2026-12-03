@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <span>
+#endif
 
 namespace nxrt::mem {
 
@@ -74,6 +77,15 @@ bool is_mapped(uint64_t addr, uint64_t size);                // every byte of th
 #ifndef _WIN32
 // Validate owned writable pages and copy while excluding protection/unmap changes.
 bool copy_to_guest(uint64_t addr, const void* source, uint64_t size);
+struct GuestWrite {
+    uint64_t addr;
+    const void* source;
+    uint64_t size;
+};
+// Validate all destinations before any write, excluding protection/unmap changes throughout.
+// Sources must be stable host storage, not borrowed guest pointers. This does not exclude guest CPU writes.
+bool copy_to_guest(std::span<const GuestWrite> writes);
+bool zero_guest(uint64_t addr, uint64_t size);
 // Validate the full owned readable range before touching the destination; no borrow escapes.
 bool copy_from_guest(uint64_t addr, void* destination, uint64_t size);
 // Short atomic accesses under the owned-page lock; no pointer or mapping borrow escapes.

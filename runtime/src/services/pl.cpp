@@ -35,6 +35,7 @@
 #include "nxrt/config.h"
 #include "nxrt/ipc.h"
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "nxrt/services.h"
 #include "services_internal.h"
 
@@ -222,7 +223,8 @@ uint32_t in_priority_order(ipc::Request& req, ipc::Response& rsp) {
     const uint64_t lang = req.arg<uint64_t>(0);
     NXLOG_D("pl", "GetSharedFontInOrderOfPriority(language 0x%llx)", static_cast<unsigned long long>(lang));
     State& st = state();
-    const ipc::Buffer types = req.out_buf(0), offsets = req.out_buf(1), sizes = req.out_buf(2);
+    const ipc::Buffer types = output_buffer_for_access(req, 0), offsets = output_buffer_for_access(req, 1),
+                      sizes = output_buffer_for_access(req, 2);
     const uint64_t n = std::min<uint64_t>({kFontCount, types.size / 4, offsets.size / 4, sizes.size / 4});
     std::vector<uint32_t> t(n), o(n), z(n);
     for (uint64_t i = 0; i < n; ++i) {
@@ -230,9 +232,18 @@ uint32_t in_priority_order(ipc::Request& req, ipc::Response& rsp) {
         o[i] = st.slot[i].offset;
         z[i] = st.slot[i].size;
     }
+#ifdef _WIN32
     services::buf_write(types, t.data(), n * 4);
     services::buf_write(offsets, o.data(), n * 4);
     services::buf_write(sizes, z.data(), n * 4);
+#else
+    const mem::GuestWrite writes[] = {{types.addr, t.data(), n * 4}, {offsets.addr, o.data(), n * 4},
+                                    {sizes.addr, z.data(), n * 4}};
+    if (!mem::copy_to_guest(writes)) {
+        NXLOG_W("pl", "GetSharedFontInOrderOfPriority: output arrays are not owned writable guest memory");
+        return kernel::kInvalidAddress;
+    }
+#endif
     rsp.push<uint8_t>(1);   // loaded: the fonts are all there from the start
     rsp.push<uint8_t>(0);   // u8 padded to a word
     rsp.push<uint8_t>(0);

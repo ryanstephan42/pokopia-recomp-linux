@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "services_internal.h"
 
 namespace nxrt::services {
@@ -57,9 +58,25 @@ constexpr uint64_t kIrsSharedMemorySize = 0x1000; // size of the IR sensor share
 constexpr size_t kMmSlots = 16;                    // clock requests kept at once (ScarletNX misc.c keeps a fixed table too)
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------------------
-void zero_buffer(const ipc::Buffer& b) {
+uint32_t zero_buffer(const ipc::Buffer& b) {
+#ifdef _WIN32
     if (b.addr && b.size) std::memset(buf_mut(b), 0, static_cast<size_t>(b.size));
+#else
+    if (!mem::zero_guest(b.addr, b.size)) return kernel::kInvalidAddress;
+#endif
+    return 0;
 }
+
+#ifndef _WIN32
+bool read_prefix(const ipc::Buffer& b, void* destination, uint64_t capacity) {
+    if (!mem::is_mapped(b.addr, b.size) ||
+        !mem::copy_from_guest(b.addr, destination, std::min(b.size, capacity))) {
+        NXLOG_W("hwopus", "input is not owned readable guest memory");
+        return false;
+    }
+    return true;
+}
+#endif
 
 // A command that is accepted and ignored (logged at Debug).
 Handler accept(const char* tag, const char* what) {
@@ -232,8 +249,15 @@ std::shared_ptr<Service> make_hwopus_decoder(uint32_t rate, uint32_t channels) {
         // Decode*: consumed bytes, samples per channel [, performance time]; the PCM (s16 interleaved) is zero.
         auto decode = [rate, channels](bool perf) -> Handler {
             return [rate, channels, perf](Request& req, Response& rsp) -> uint32_t {
-                const ipc::Buffer in = req.in_buf(0), out = req.out_buf(0);
+                const ipc::Buffer in = input_buffer_for_access(req, 0), out = output_buffer_for_access(req, 0);
+#ifdef _WIN32
                 const uint8_t* src = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(in.addr));
+#else
+                // The silence fallback reads only the header and up to two TOC bytes, not the compressed payload.
+                uint8_t prefix[10] = {};
+                if (!read_prefix(in, prefix, sizeof prefix)) return kernel::kInvalidAddress;
+                const uint8_t* src = prefix;
+#endif
                 uint32_t consumed = 0, samples = 0;
                 if (src && in.size >= 8) {
                     const uint32_t size = (uint32_t(src[0]) << 24) | (uint32_t(src[1]) << 16) | (uint32_t(src[2]) << 8) | src[3];
@@ -245,8 +269,8 @@ std::shared_ptr<Service> make_hwopus_decoder(uint32_t rate, uint32_t channels) {
                 if (out.addr && out.size) {
                     const uint64_t bytes = std::min<uint64_t>(out.size, uint64_t(samples) * channels * 2);
                     samples = static_cast<uint32_t>(bytes / (channels * 2));
-                    std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(out.addr)), 0, static_cast<size_t>(out.size));
                 }
+                if (const auto result = zero_buffer(out)) return result;
                 rsp.push<uint32_t>(consumed);
                 rsp.push<uint32_t>(samples);
                 if (perf) rsp.push<uint64_t>(0);
@@ -274,11 +298,20 @@ std::shared_ptr<Service> make_hwopus() {
             return [ex](Request& req, Response& rsp) -> uint32_t {
                 uint32_t rate = 0, ch = 0;
                 if (ex) {
-                    const ipc::Buffer b = req.in_buf(0);
+                    const ipc::Buffer b = input_buffer_for_access(req, 0);
+#ifdef _WIN32
                     if (b.addr && b.size >= 8) {
                         std::memcpy(&rate, reinterpret_cast<const void*>(static_cast<uintptr_t>(b.addr)), 4);
                         std::memcpy(&ch, reinterpret_cast<const void*>(static_cast<uintptr_t>(b.addr + 4)), 4);
                     }
+#else
+                    uint32_t parameters[2] = {};
+                    if (!read_prefix(b, parameters, sizeof parameters)) return kernel::kInvalidAddress;
+                    if (b.size >= sizeof parameters) {
+                        rate = parameters[0];
+                        ch = parameters[1];
+                    }
+#endif
                 } else {
                     rate = req.arg<uint32_t>(0);
                     ch = req.arg<uint32_t>(4);
@@ -312,7 +345,7 @@ std::shared_ptr<Service> make_hwopus() {
 // Album reading: lists are empty (Pokopia main imports no album list or load function, only nn::album::SaveScreenshot).
 Handler album_list() {
     return [](Request& req, Response& rsp) -> uint32_t {
-        zero_buffer(req.out_buf(0));
+        if (const auto result = zero_buffer(output_buffer_for_access(req, 0))) return result;
         rsp.push<uint64_t>(0);
         return 0;
     };
@@ -354,7 +387,7 @@ std::shared_ptr<Service> make_mii_database() {
         };
         s.add_cmd(2, "GetCount", count);
         const Handler get = [](Request& req, Response& rsp) -> uint32_t {
-            zero_buffer(req.out_buf(0));
+            if (const auto result = zero_buffer(output_buffer_for_access(req, 0))) return result;
             rsp.push<int32_t>(0);
             return 0;
         };
@@ -472,7 +505,7 @@ std::shared_ptr<Service> make_nfc_user() {
             return 0;
         });
         s.add_cmd(404, "ListDevices", [](Request& req, Response& rsp) -> uint32_t {
-            zero_buffer(req.out_buf(0));
+            if (const auto result = zero_buffer(output_buffer_for_access(req, 0))) return result;
             rsp.push<int32_t>(0);
             return 0;
         });
@@ -517,7 +550,7 @@ std::shared_ptr<Service> make_nfp_user() {
             return 0;
         });
         s.add_cmd(2, "ListDevices", [](Request& req, Response& rsp) -> uint32_t {
-            zero_buffer(req.out_buf(0));
+            if (const auto result = zero_buffer(output_buffer_for_access(req, 0))) return result;
             rsp.push<int32_t>(0);
             return 0;
         });
