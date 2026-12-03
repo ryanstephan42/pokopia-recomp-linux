@@ -78,6 +78,9 @@ bool copy_to_guest(uint64_t addr, const void* source, uint64_t size);
 // Loads require readable pages, stores require writable pages. Failure leaves value/memory unchanged.
 bool atomic_load_u32(uint64_t addr, uint32_t& value);
 bool atomic_store_u32(uint64_t addr, uint32_t value);
+enum class AtomicCompareExchange { Inaccessible, Different, Exchanged };
+// Inaccessible leaves expected/memory unchanged; Different returns the observed word in expected.
+AtomicCompareExchange atomic_compare_exchange_u32(uint64_t addr, uint32_t& expected, uint32_t desired);
 // Process-owned memfd backing, retained until shutdown. The primary is a private
 // host address, not guest VA; exact guest views share its pages, never copies.
 uint64_t shared_create(uint64_t size);

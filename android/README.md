@@ -165,10 +165,18 @@ with `InvalidState` (the hardware behavior for that exceptional race remains
 unconfirmed). Effective guest priorities inherit transitively for handover
 ordering and `GetThreadPriority`; native POSIX scheduling is unchanged.
 Equal-priority waiters currently use FIFO, pending firmer protocol evidence.
-Process-key/address-arbitration SVCs remain unavailable: their legacy
-address-only algorithms still lack the checked memory and ownership model.
-Neither stable-memory backend tests nor the new mutex path justify blindly
-registering those other four entrypoints.
+Checked process-key1C/1D share the retained-owner mutex queues. Release,
+key publication and enqueue are serialized; signaling atomically reacquires
+the mutex or transfers the waiter to its real owner with priority donation.
+Timeouts remove either kind of wait without reacquiring; the SDK relocks.
+Keys are aligned down, nonpositive signal counts broadcast, and the optional
+userspace hint writes deliberately tolerate inaccessible keys, with a warning,
+as the kernel protocol specifies. Zero timeout still publishes/releases;
+positive sub-tick timeouts follow the console's saturated-deadline behavior.
+CV release wakes an existing mutex waiter successfully even if its later
+release write fails, unlike ArbitrateUnlock's fault result for both callers.
+Address-arbitration34/35 remain unavailable: the legacy algorithms lack
+permission-checked atomic access. Stable-memory tests do not justify enabling them.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,

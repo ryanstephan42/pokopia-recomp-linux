@@ -143,11 +143,10 @@ void sleep_locked(KThread& t, uint32_t ms) {
 }
 
 // Waits (g_k held, released while sleeping) until t.wake or the timeout; false on timeout.
-bool block_on_wake(KThread& t, int64_t timeout_ns) {
-    const int64_t until = wait_deadline(timeout_ns);
+bool block_until_wake(KThread& t, int64_t until) {
     while (!t.wake) {
         uint32_t ms = UINT32_MAX;
-        if (timeout_ns >= 0) {
+        if (until >= 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return false;
             ms = wait_milliseconds(rem);
@@ -155,6 +154,10 @@ bool block_on_wake(KThread& t, int64_t timeout_ns) {
         sleep_locked(t, ms);
     }
     return true;
+}
+
+bool block_on_wake(KThread& t, int64_t timeout_ns) {
+    return block_until_wake(t, timeout_ns < 0 ? timeout_ns : wait_deadline(timeout_ns));
 }
 
 void wake_thread(KThread& t, uint32_t result) {

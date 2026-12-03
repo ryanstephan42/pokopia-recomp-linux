@@ -607,6 +607,14 @@ bool atomic_store_u32(uint64_t addr, uint32_t value) {
     __atomic_store_n(static_cast<uint32_t*>(pointer(addr)), value, __ATOMIC_SEQ_CST);
     return true;
 }
+AtomicCompareExchange atomic_compare_exchange_u32(uint64_t addr, uint32_t& expected, uint32_t desired) {
+    std::lock_guard lock(g_mutex);
+    if ((addr & 3) || !accessible_locked(addr, sizeof(uint32_t), true))
+        return AtomicCompareExchange::Inaccessible;
+    return __atomic_compare_exchange_n(static_cast<uint32_t*>(pointer(addr)), &expected, desired, false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+        ? AtomicCompareExchange::Exchanged : AtomicCompareExchange::Different;
+}
 uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     if (!init()) return 0;
     std::lock_guard lock(g_mutex);
