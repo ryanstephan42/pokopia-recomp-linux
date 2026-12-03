@@ -550,6 +550,17 @@ successful decoding, PCM silence substitute or Android hardware codec is
 provided. Windows keeps its baseline. This is incremental manager discovery,
 not completed Opus support.
 
+`register_socket_service()` selectively exposes only `bsd:s` client
+initialization: Cmd36 (send-PID, u32 config word, u64 0) returns upstream's
+`u32 0`, and StartMonitoring (send-PID, u64 0) is accepted. Both reject
+missing PID, short bodies and handles. One client per process may register.
+StartMonitoring requires that registration, which is released when the
+client's last session or domain reference closes. These shapes come from a
+source-predicted SDK trace plus Switchbrew and are not yet observed. No socket,
+resolver, DNS or host network is behind them. RegisterClient 0/33 and every
+other BSD command remain kStubService, and no other network service is
+registered. This is local initialization discovery, not working networking.
+
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
 every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
 and set `[pl] font_dir` to that directory. POSIX does not load console BFTTF

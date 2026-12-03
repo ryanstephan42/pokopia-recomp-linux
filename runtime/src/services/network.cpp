@@ -395,6 +395,68 @@ std::shared_ptr<ipc::Service> make_bsd() {
     });
 }
 
+#ifndef _WIN32
+// POSIX bsd:s: client initialization only. Predicted SDK path (source trace, not yet observed): a monitor session and a domain
+// client session; the client sends Cmd36 (send-PID, u32 config word, pad, u64 0) and reads 4 bytes, then the monitor sends
+// StartMonitoring (send-PID, u64 0). The answers are upstream's (u32 0, accepted); the bookkeeping is local: one registered client
+// per process, released when its last session or domain reference closes. No socket, resolver or host network exists behind it,
+// so every other command, including legacy RegisterClient 0 and its transfer memory, stays unregistered (kStubService).
+struct BsdInit {
+    std::mutex mu;
+    uint64_t next_object = 1;
+    uint64_t client = 0;   // the registered IClient object, 0 when none
+};
+
+uint32_t bsd_init_request(const ipc::Request& req, size_t body, const char* what) {
+    if (!req.has_pid || req.in_size < body) {
+        NXLOG_W("net", "bsd:s %s requires a PID descriptor and a %zu-byte body", what, body);
+        return req.has_pid ? kernel::kInvalidSize : kernel::kInvalidCombination;
+    }
+    if (!req.in_copy.empty() || !req.in_move.empty()) {
+        NXLOG_W("net", "bsd:s %s takes no handles", what);
+        return kernel::kInvalidCombination;
+    }
+    return 0;
+}
+
+std::shared_ptr<ipc::Service> make_bsd_init(const std::shared_ptr<BsdInit>& state) {
+    uint64_t self = 0;
+    {
+        std::lock_guard<std::mutex> lk(state->mu);
+        self = state->next_object++;
+    }
+    const auto released = [state, self] {
+        std::lock_guard<std::mutex> lk(state->mu);
+        if (state->client != self) return;
+        state->client = 0;
+        NXLOG_I("net", "bsd:s client closed: local registration released");
+    };
+    return tracked("nn::socket::sf::IClient", released, [state, self](ipc::Service& s) {
+        cmd(s, "bsd:s", 36, "Cmd36", [state, self](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
+            if (const uint32_t rc = bsd_init_request(req, 16, "Cmd36")) return rc;
+            std::lock_guard<std::mutex> lk(state->mu);
+            if (state->client) {
+                NXLOG_W("net", "bsd:s Cmd36: this process already has a registered client");
+                return kernel::kInvalidState;
+            }
+            state->client = self;
+            NXLOG_I("net", "bsd:s client registered (config word 0x%x); no sockets or host networking", req.arg<uint32_t>(0));
+            rsp.push<uint32_t>(0);
+            return 0;
+        });
+        cmd(s, "bsd:s", 1, "StartMonitoring", [state](ipc::Request& req, ipc::Response&) -> uint32_t {
+            if (const uint32_t rc = bsd_init_request(req, 8, "StartMonitoring")) return rc;
+            std::lock_guard<std::mutex> lk(state->mu);
+            if (!state->client) {
+                NXLOG_W("net", "bsd:s StartMonitoring without a registered client");
+                return kernel::kInvalidState;
+            }
+            return 0;
+        });
+    });
+}
+#endif
+
 // =============================================================================================================================================
 // ssl: ssl (ISslService). Switchbrew "SSL services". CreateContext answers. Connection calls fail with ssl InvalidSocket: there is no
 // socket to run TLS over. Local settings (options, session cache mode, ALPN, verify option) are accepted.
@@ -1317,6 +1379,13 @@ void register_network() {
     add("ngc:u", [] { return make_ngc(); });
     add("notif:a", [] { return make_notif(); });
 }
+
+#ifndef _WIN32
+void register_socket_service() {
+    auto state = std::make_shared<BsdInit>();
+    add("bsd:s", [state] { return make_bsd_init(state); });
+}
+#endif
 
 void network_reset() {
     NetState& s = st();

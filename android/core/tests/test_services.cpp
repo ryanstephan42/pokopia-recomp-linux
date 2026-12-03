@@ -558,6 +558,94 @@ NXTEST(hwopus_refuses_all_decoder_opens_without_objects_or_silent_output) {
     CHECK(unknown.move.empty() && unknown.copy.empty());
 }
 
+namespace {
+// CloneCurrentObjectEx (control method 4), as the SDK duplicates its bsd:s sessions.
+nxsvc::Session clone_session(const nxsvc::Session& session, uint32_t tag) {
+    nxsvc::MsgBuf message;
+    hipc::Message request;
+    request.type = hipc::kInvoke2ManagerMethodOld;
+    const uint32_t words[] = {nxsvc::kSfci, 0, 4, 0, tag};
+    request.raw.assign(reinterpret_cast<const uint8_t*>(words), reinterpret_cast<const uint8_t*>(words) + sizeof words);
+    std::string error;
+    if (hipc::build(request, message.p, 0x100 / 4, &error) == 0) return {};
+    if (ipc::send_sync_request(nullptr, session.handle(), reinterpret_cast<uint64_t>(message.p), 0x100) != 0) return {};
+    hipc::Message reply;
+    if (!hipc::parse(message.p, 0x100 / 4, reply, &error) || reply.raw.size() < 16 || reply.move.size() != 1) return {};
+    uint32_t result = 0;
+    std::memcpy(&result, reply.raw.data() + 8, sizeof result);
+    return result == 0 ? nxsvc::Session(reply.move[0]) : nxsvc::Session();
+}
+
+// Source-predicted public wire shapes; the config word is an arbitrary fixture value (the real one is unobserved).
+nxsvc::Args bsd_register_client() { return nxsvc::Args().with_pid().u32(1).pad(4).u64(0); }
+nxsvc::Args bsd_start_monitoring() { return nxsvc::Args().with_pid().u64(0); }
+}  // namespace
+
+NXTEST(bsd_selective_socket_service_initializes_local_client_without_networking) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_socket_service();
+    for (const char* name : {"bsd:u", "bsd:a", "bsdcfg", "sfdnsres", "nsd:u", "nifm:u", "ssl", "stpl:u"})
+        CHECK(!ipc::has_service(name));
+    const auto handles = kernel::handle_count();
+    {
+        auto monitor = nxsvc::connect("bsd:s");
+        REQUIRE(monitor.valid());
+        auto monitor_copy = clone_session(monitor, 1);
+        REQUIRE(monitor_copy.valid());
+        auto client = nxsvc::connect("bsd:s");
+        REQUIRE(client.valid());
+        REQUIRE(client.to_domain() == 1u);
+        auto pooled = clone_session(client, 0);
+        REQUIRE(pooled.valid());
+        REQUIRE(pooled.to_domain() == 1u);
+        const auto registered = pooled.call(36, bsd_register_client());
+        REQUIRE(registered.ok());
+        CHECK_EQ(registered.get<uint32_t>(0), 0u);
+        CHECK(registered.copy.empty() && registered.move.empty() && registered.objects.empty());
+        const auto monitoring = monitor_copy.call(1, bsd_start_monitoring());
+        CHECK(monitoring.ok());
+        CHECK(monitoring.copy.empty() && monitoring.move.empty());
+        for (uint32_t command : {0u, 2u, 3u, 13u, 14u, 18u, 26u, 28u, 33u, 200u, 201u}) {
+            const auto reply = client.call(command, nxsvc::Args().with_pid().u32(2).u32(1).u32(0).pad(4).u64(0));
+            CHECK_EQ(reply.result, kernel::kStubService);
+            CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        }
+    }
+    CHECK_EQ(kernel::handle_count(), handles);
+}
+
+NXTEST(bsd_selective_init_refuses_malformed_requests_and_releases_with_last_client_session) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_socket_service();
+    auto monitor = nxsvc::connect("bsd:s");
+    auto client = nxsvc::connect("bsd:s");
+    REQUIRE(monitor.valid() && client.valid());
+    REQUIRE(client.to_domain() == 1u);
+    CHECK_EQ(monitor.call(1, bsd_start_monitoring()).result, kernel::kInvalidState);
+    CHECK_EQ(client.call(36, nxsvc::Args().u32(1).pad(4).u64(0)).result, kernel::kInvalidCombination);
+    CHECK_EQ(client.call(36, nxsvc::Args().with_pid().u32(1)).result, kernel::kInvalidSize);
+    CHECK_EQ(client.call(36, bsd_register_client().hcopy(monitor.handle())).result, kernel::kInvalidCombination);
+    CHECK_EQ(monitor.call(1, bsd_start_monitoring()).result, kernel::kInvalidState);
+
+    auto pooled = clone_session(client, 0);
+    REQUIRE(pooled.valid());
+    REQUIRE(client.call(36, bsd_register_client()).ok());
+    auto other = nxsvc::connect("bsd:s");
+    REQUIRE(other.valid());
+    CHECK_EQ(other.call(36, bsd_register_client()).result, kernel::kInvalidState);
+    CHECK_EQ(client.call(36, bsd_register_client()).result, kernel::kInvalidState);
+    CHECK_EQ(monitor.call(1, nxsvc::Args().u64(0)).result, kernel::kInvalidCombination);
+    CHECK(monitor.call(1, bsd_start_monitoring()).ok());
+
+    client.close();
+    CHECK(monitor.call(1, bsd_start_monitoring()).ok());
+    pooled.close();
+    CHECK_EQ(monitor.call(1, bsd_start_monitoring()).result, kernel::kInvalidState);
+    CHECK(other.call(36, bsd_register_client()).ok());
+}
+
 NXTEST(album_rejects_unreadable_images_before_filesystem_side_effects) {
     Environment env;
     Directory dir;

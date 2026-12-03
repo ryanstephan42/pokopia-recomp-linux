@@ -55,6 +55,11 @@ void pl_reset();
 void register_network();
 void network_reset();
 #ifndef _WIN32
+// Selective bsd:s client initialization only: Cmd36 registration and StartMonitoring, one live local client per process,
+// released with its last session. No sockets, resolver or host networking; other BSD commands stay unsupported.
+void register_socket_service();
+#endif
+#ifndef _WIN32
 // Explicit account-switch policy: application metadata or an embedding's documented port/user setting.
 // Unconfigured remains unknown/refused; registration does not discover accounts or saves.
 // The configured virtual launch UID/profile uses upstream's offline model, never real Nintendo identity or authentication.
