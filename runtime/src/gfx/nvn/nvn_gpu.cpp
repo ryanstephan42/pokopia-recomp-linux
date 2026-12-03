@@ -79,6 +79,7 @@ struct Gpu {
     bool installed_entry_points = false;
     VkSemaphore timeline = VK_NULL_HANDLE;
     std::atomic<uint64_t> completed{0};
+    std::atomic<VkResult> queue_result{VK_SUCCESS};
     uint64_t submitted = 0;               // render thread: last serial handed to vkQueueSubmit2
     uint64_t recording = 0;               // render thread: serial of the submission being recorded (0 outside)
     std::atomic<uint64_t> last_submitted{0};
@@ -123,11 +124,25 @@ struct Gpu {
 Gpu* g = nullptr;
 std::mutex g_install_mu;
 
+void record_queue_failure(VkResult result, const char* operation) {
+    VkResult expected = VK_SUCCESS;
+    if (g->queue_result.compare_exchange_strong(expected, result)) {
+        NXLOG_E(kTag, "%s failed (%d): NVN queue halted; unexecuted work will not complete", operation, static_cast<int>(result));
+        std::lock_guard lock(g->pmu);
+        g->pcv.notify_all();
+    }
+}
+
 uint64_t read_completed() {
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return g->completed.load();
     uint64_t v = 0;
-    if (g && g->timeline &&
-        g->dev->observe_result(vkGetSemaphoreCounterValue(g->dev->device(), g->timeline, &v), "vkGetSemaphoreCounterValue (NVN)") != VK_SUCCESS)
-        return g->completed.load();
+    if (g && g->timeline) {
+        const VkResult result = g->dev->observe_result(vkGetSemaphoreCounterValue(g->dev->device(), g->timeline, &v), "vkGetSemaphoreCounterValue (NVN)");
+        if (result != VK_SUCCESS) {
+            record_queue_failure(result, "vkGetSemaphoreCounterValue");
+            return g->completed.load();
+        }
+    }
     if (v > g->completed.load()) {
         shadow_retire(v);          // shadow copies: the results of those submissions reach the game's memory before anybody sees them done
         if (v > g->completed.load()) g->completed.store(v);
@@ -150,6 +165,7 @@ void shadow_wait_loop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
+        if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) break;
         VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1;
         wi.pSemaphores = &g->timeline;
@@ -245,26 +261,23 @@ VkDescriptorPool new_dpool() {
     return p;
 }
 
-void wait_serial_blocking(uint64_t serial) {
-    if (!serial || read_completed() >= serial) return;
+bool wait_serial_blocking(uint64_t serial) {
+    if (!serial || serial_done(serial)) return true;
     NXFT("gpu.wait");
-    VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-    wi.semaphoreCount = 1;
-    wi.pSemaphores = &g->timeline;
-    wi.pValues = &serial;
-    VkResult r = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, UINT64_MAX), "vkWaitSemaphores (NVN blocking)");
-    if (r != VK_SUCCESS) NXLOG_E(kTag, "vkWaitSemaphores failed (%d)", static_cast<int>(r));
-    read_completed();
+    if (wait_serial(serial, UINT64_MAX)) return true;
+    NXLOG_E(kTag, "NVN queue wait failed for serial %llu", static_cast<unsigned long long>(serial));
+    return false;
 }
 
-Slot& acquire_slot() {
+Slot* acquire_slot() {
     NXFT_MIN("slot.acquire", 20000);
     Slot& s = g->slots[g->next_slot];
     g->next_slot = (g->next_slot + 1) % kSlots;
     {
         nxrt::HitchTimer ht(nxrt::kHpRenderGpuWait);
-        wait_serial_blocking(s.serial);
+        if (!wait_serial_blocking(s.serial)) return nullptr;
     }
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return nullptr;
     if (s.timed) {
         s.timed = false;
         uint64_t ts[2] = {0, 0};
@@ -303,7 +316,7 @@ Slot& acquire_slot() {
     s.upload_off = 0;
     for (auto& b : s.extra) g->dev->destroy_buffer(b);
     s.extra.clear();
-    return s;
+    return &s;
 }
 
 }  // namespace
@@ -330,8 +343,10 @@ UploadAlloc Frame::staging(VkDeviceSize size) {
     gfx::Buffer b;
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    if (g->dev->create_buffer(std::max<VkDeviceSize>(size, 256), usage, gfx::MemoryUse::Upload, &b, "nvn staging") != VK_SUCCESS) {
+    const VkResult result = g->dev->create_buffer(std::max<VkDeviceSize>(size, 256), usage, gfx::MemoryUse::Upload, &b, "nvn staging");
+    if (result != VK_SUCCESS) {
         NXLOG_E(kTag, "staging buffer of %llu bytes failed", static_cast<unsigned long long>(size));
+        record_queue_failure(result, "NVN staging allocation");
         return {};
     }
     UploadAlloc a;
@@ -559,13 +574,16 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     NXFT("replay");
     nxrt::HitchTimer ht_replay(nxrt::kHpRenderReplay);
     const auto t0 = std::chrono::steady_clock::now();
-    Slot& s = acquire_slot();
     bool unsignalled = false;
     if (!serial) {
         std::lock_guard<std::mutex> lk(g->qmu);
         if (g->reserved.load() == g->submitted) serial = g->reserved.fetch_add(1) + 1;
         else { serial = g->submitted; unsignalled = true; }
     }
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return serial;
+    Slot* slot = acquire_slot();
+    if (!slot) return serial;
+    Slot& s = *slot;
     g->recording = serial;
     Frame f;
     f.cb = s.cb;
@@ -573,7 +591,12 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     f.slot = &s;
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(s.cb, &bi);
+    VkResult recording_result = g->dev->observe_result(vkBeginCommandBuffer(s.cb, &bi), "vkBeginCommandBuffer (NVN)");
+    if (recording_result != VK_SUCCESS) {
+        record_queue_failure(recording_result, "vkBeginCommandBuffer");
+        g->recording = 0;
+        return serial;
+    }
     const uint32_t qi = static_cast<uint32_t>(&s - g->slots) * 2;
     if (g->gpool) {
         vkCmdResetQueryPool(s.cb, g->gpool, static_cast<uint32_t>(&s - g->slots) * kGpMax, kGpMax);
@@ -588,10 +611,19 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
         s.cpu_t0 = ft::now_ns();
     }
     record(f);
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) {
+        g->recording = 0;
+        return serial;
+    }
     shadow_before_submit(s.cb, serial);
     if (g->gpool) gpass_stamp(f, "tail", 0);
     if (g->qpool) vkCmdWriteTimestamp(s.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->qpool, qi + 1);
-    vkEndCommandBuffer(s.cb);
+    recording_result = g->dev->observe_result(vkEndCommandBuffer(s.cb), "vkEndCommandBuffer (NVN)");
+    if (recording_result != VK_SUCCESS) record_queue_failure(recording_result, "vkEndCommandBuffer");
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) {
+        g->recording = 0;
+        return serial;
+    }
     VkCommandBufferSubmitInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = s.cb;
     VkSemaphoreSubmitInfo sig = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -614,18 +646,15 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     }
     g->dev->observe_result(r, "vkQueueSubmit2 (NVN)");
     g->dev->observe_result(idle_result, "vkQueueWaitIdle (NVN debug)");
+    if (r != VK_SUCCESS || (unsignalled && idle_result != VK_SUCCESS)) {
+        record_queue_failure(r != VK_SUCCESS ? r : idle_result, "NVN submission");
+        g->recording = 0;
+        return serial;
+    }
     if (unsignalled) {
         g->recording = 0;
         s.serial = 0;
         return serial;
-    }
-    if (r != VK_SUCCESS) {
-        NXLOG_E(kTag, "vkQueueSubmit2 failed (%d): the device is lost or out of memory", static_cast<int>(r));
-        // keep the timeline moving so waiters do not hang: signal from the host
-        VkSemaphoreSignalInfo ssi = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-        ssi.semaphore = g->timeline;
-        ssi.value = serial;
-        g->dev->observe_result(vkSignalSemaphore(g->dev->device(), &ssi), "vkSignalSemaphore (NVN failed submit)");
     }
     s.serial = serial;
     g->submitted = serial;
@@ -671,11 +700,16 @@ uint64_t queue_submit(std::function<void(Frame&)> record, bool wait, bool gpu_do
 }
 
 uint64_t run_frame_sync(const std::function<void(Frame&)>& fn) {
-    return queue_submit(fn, true, true);
+    const uint64_t serial = queue_submit(fn, true, true);
+    return queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR && serial_done(serial) ? serial : 0;
 }
 
 // ---- gpu.h ---------------------------------------------------------------------------------------------------------------
 bool active() { return g != nullptr; }
+NVNqueueGetErrorResult queue_error() {
+    return g && (g->queue_result.load() != VK_SUCCESS || g->dev->device_lost())
+        ? NVN_QUEUE_GET_ERROR_RESULT_GPU_ERROR_UNKNOWN : NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR;
+}
 void cpu_will_read(uint64_t addr, uint64_t size) {
     if (g && out_any()) out_fetch(addr, size, false);
 }
@@ -717,6 +751,7 @@ void finish() {
 bool serial_done(uint64_t serial) {
     if (!g || !serial) return true;
     if (g->completed.load() >= serial) return true;
+    if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return false;
     return read_completed() >= serial;
 }
 
@@ -755,9 +790,26 @@ bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &g->timeline;
     wi.pValues = &serial;
-    const VkResult r = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, timeout_ns), "vkWaitSemaphores (NVN)");
-    read_completed();
-    return r == VK_SUCCESS;
+    const auto started = std::chrono::steady_clock::now();
+    // A failed future submit must wake even an infinite guest wait without forging GPU timeline progress.
+    for (;;) {
+        if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return false;
+        const uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started).count());
+        if (timeout_ns != UINT64_MAX && elapsed >= timeout_ns) return false;
+        const uint64_t slice = timeout_ns == UINT64_MAX ? 20000000ull : std::min<uint64_t>(20000000ull, timeout_ns - elapsed);
+        const VkResult result = g->dev->observe_result(vkWaitSemaphores(g->dev->device(), &wi, slice), "vkWaitSemaphores (NVN)");
+        if (result == VK_TIMEOUT) {
+            read_completed();
+            continue;
+        }
+        if (result != VK_SUCCESS) {
+            record_queue_failure(result, "vkWaitSemaphores");
+            return false;
+        }
+        read_completed();
+        return queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR && g->completed.load() >= serial;
+    }
 }
 
 namespace {
@@ -779,7 +831,7 @@ bool gpu_wait_frames(int frames_back, uint64_t timeout_ns) {
 // presents are still pending on the render thread (the frame limiter and the swapchain's frame slots pace the render thread). 1 keeps the
 // render thread one present behind the game at most (2 let a second finished frame wait in the queue: one more frame between input and screen).
 void present(Window* window, int index) {
-    if (!g || !window) return;
+    if (!g || !window || queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return;
     NXFT("present.call");
     nxrt::hitch_note_game_present();
     {
@@ -803,7 +855,8 @@ void present(Window* window, int index) {
         NXFT("present.backpressure");
         nxrt::HitchTimer ht(nxrt::kHpGameBackpressure);
         std::unique_lock<std::mutex> lk(g->pmu);
-        g->pcv.wait(lk, [] { return g->presents_pending < ahead; });
+        g->pcv.wait(lk, [] { return g->presents_pending < ahead || queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR; });
+        if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return;
         ++g->presents_pending;
     }
     Ref<Window> keep = Ref<Window>::share(window);
@@ -823,7 +876,7 @@ void present(Window* window, int index) {
 // The game's last frame once more, queued like a present (the overlay is drawn on top as on every frame). Only when the game has not
 // presented for 50 ms and nothing is queued, so it never competes with the game's own frames.
 void present_again() {
-    if (!g) return;
+    if (!g || queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return;
     Ref<Window> keep;
     int index = -1;
     {
@@ -1051,6 +1104,7 @@ void tear_down() {
             gp->last_window = nullptr;
         }
         wait_serial_blocking(gp->submitted);
+        gp->dev->wait_idle();   // a failed virtual queue still has real earlier GPU work to drain before resource destruction
         retire();
         replay_shutdown();
         tex_shutdown();
@@ -1131,7 +1185,8 @@ bool prepare_shaders(const ShaderPrepareOptions& o, ShaderPrepareResult* r) {
 bool backend_installed() { return be::gpu::active(); }
 bool backend_can_present() {
     auto* renderer = be::gpu::renderer();
-    return renderer && renderer->swapchain_ready() && be::gpu::present_pass();
+    return be::gpu::queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR &&
+        renderer && renderer->swapchain_ready() && be::gpu::present_pass();
 }
 void backend_flush_caches() {
     if (be::gpu::active()) be::gpu::flush_caches();

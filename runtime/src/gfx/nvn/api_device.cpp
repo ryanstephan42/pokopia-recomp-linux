@@ -265,7 +265,7 @@ void nvnQueueFinish(NVNqueue* queue) {
 
 // Shared by nvnWindowAcquireTexture and nvnQueueAcquireTexture (the queue variant passes no sync object).
 NVNwindowAcquireTextureResult acquire_texture(be::Window* w, NVNsync* sync, int* index) {
-    if (!w) return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
+    if (!w || be::gpu::queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
     std::lock_guard<std::mutex> lk(w->lock);
     const int total = static_cast<int>(w->textures.size());
     const int n = (w->active > 0 && w->active < total) ? w->active : total;
@@ -296,8 +296,12 @@ NVNqueueAcquireTextureResult nvnQueueAcquireTexture(NVNqueue* queue, NVNwindow* 
     return static_cast<NVNqueueAcquireTextureResult>(acquire_texture(be::host_of<be::Window>(window), nullptr, index));
 }
 
-NVNqueueGetErrorResult nvnQueueGetError(NVNqueue*, NVNqueueErrorInfo*) {
-    return NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR;
+NVNqueueGetErrorResult nvnQueueGetError(NVNqueue* queue, NVNqueueErrorInfo*) {
+    if (!be::host_of<be::Queue>(queue)) {
+        NXLOG_E(kTag, "nvnQueueGetError: invalid queue");
+        return NVN_QUEUE_GET_ERROR_RESULT_GPU_ERROR_UNKNOWN;
+    }
+    return be::gpu::queue_error();
 }
 
 size_t nvnQueueGetTotalCommandMemoryUsed(NVNqueue*) { return 0; }
@@ -315,7 +319,8 @@ void nvnQueueFenceSync(NVNqueue* queue, NVNsync* sync, NVNsyncCondition, int) {
 
 // One GPU queue, in order: a later command already waits for an earlier one, so there is nothing to do.
 NVNboolean nvnQueueWaitSync(NVNqueue* queue, const NVNsync* sync) {
-    return be::host_of<be::Queue>(queue) && be::host_of<be::Sync>(sync) ? 1 : 0;
+    return be::host_of<be::Queue>(queue) && be::host_of<be::Sync>(sync) &&
+        be::gpu::queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR ? 1 : 0;
 }
 
 // ---- sync ---------------------------------------------------------------------------------------------------------------
@@ -349,8 +354,9 @@ NVNsyncWaitResult nvnSyncWait(const NVNsync* sync, uint64_t timeout_ns) {
     if (!s || !s->armed.load()) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
     const uint64_t serial = s->serial.load();
     if (serial == 0 || be::gpu::serial_done(serial)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
-    return be::gpu::wait_serial(serial, timeout_ns) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED
-                                                    : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+    if (be::gpu::wait_serial(serial, timeout_ns)) return NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED;
+    return be::gpu::queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR
+        ? NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED : NVN_SYNC_WAIT_RESULT_FAILED;
 }
 
 // ---- event --------------------------------------------------------------------------------------------------------------

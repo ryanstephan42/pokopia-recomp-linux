@@ -2406,7 +2406,7 @@ bool dump_texture(Texture* t, const std::string& path, std::string* stats) {
     const uint64_t size = static_cast<uint64_t>(e.width) * e.height * bpp;
     finish();
     gfx::Buffer rb;
-    run_frame_sync([&](Frame& fr) {
+    const uint64_t serial = run_frame_sync([&](Frame& fr) {
         if (device().create_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::Readback, &rb, "nvn texture dump") != VK_SUCCESS) return;
         const VkImageLayout prev = g->layout;
         move_layout(fr, *g, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2416,7 +2416,10 @@ bool dump_texture(Texture* t, const std::string& path, std::string* stats) {
         vkCmdCopyImageToBuffer(fr.cb, g->img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buffer, 1, &r);
         move_layout(fr, *g, prev);
     });
-    if (!rb) return false;
+    if (!serial || !rb) {
+        if (rb) defer_destroy([rb]() mutable { device().destroy_buffer(rb); });
+        return false;
+    }
     device().invalidate_buffer(rb);
     const bool ok = convert_png_impl(static_cast<const uint8_t*>(rb.mapped), f, e, bpp, aspect, path, stats);
     device().destroy_buffer(rb);
@@ -2452,7 +2455,7 @@ bool download_texture(Texture* t) {
 
     finish();   // earlier submissions must be done before the copy reads the image
     gfx::Buffer rb;
-    run_frame_sync([&](Frame& f) {
+    const uint64_t serial = run_frame_sync([&](Frame& f) {
         if (device().create_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::Readback, &rb, "nvn texture readback") != VK_SUCCESS)
             return;
         const VkImageLayout prev = g->layout;
@@ -2470,7 +2473,10 @@ bool download_texture(Texture* t) {
                                regions.data());
         move_layout(f, *g, prev);
     });
-    if (!rb) return false;
+    if (!serial || !rb) {
+        if (rb) defer_destroy([rb]() mutable { device().destroy_buffer(rb); });
+        return false;
+    }
     device().invalidate_buffer(rb);
     std::vector<uint8_t> lin(static_cast<size_t>(size));
     std::memcpy(lin.data(), rb.mapped, static_cast<size_t>(size));

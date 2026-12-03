@@ -20,6 +20,7 @@ std::atomic<uint64_t> g_serial{0};
 }
 bool active() { return false; }
 bool debug_labels() { return false; }
+NVNqueueGetErrorResult queue_error() { return NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR; }
 void note_unsupported(const char* what) { NXLOG_W("nvn.gpu", "not implemented, skipped: %s (no NVN backend)", what); }
 int device_info(int info, int virtual_value) { return device_info_with_caps(info, virtual_value, DeviceInfoCaps{}); }
 uint64_t submit(const std::vector<Ref<CmdList>>& lists) { (void)lists; return ++g_serial; }

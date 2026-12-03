@@ -97,6 +97,13 @@ guest GPU resources across Activity/surface loss.
 `VK_SUBOPTIMAL_KHR`, not attempted presents. `last_result` exposes the most
 recent acquire/submit/present outcome. Failed submission never proceeds to
 presentation or waits on its unsignalled fence on a later frame.
+The NVN queue also latches native submission/recording/wait failures:
+`nvnQueueGetError` reports `GPU_ERROR_UNKNOWN` without inventing console fault
+payloads, and incomplete guest sync waits return `FAILED`. A rejected submit
+never host-signals the GPU timeline, publishes successful completion or permits
+new presentation/readback. Bounded native wait slices let already-waiting guests
+observe the failure. Teardown drains real earlier work before freeing resources.
+Allocation failure does not masquerade as a physical device-loss event.
 
 `Device::on_device_lost(callback)` returns an opaque `DeviceLossSubscription`.
 Retain it while observing that Device; `device_lost()` exposes the sticky loss

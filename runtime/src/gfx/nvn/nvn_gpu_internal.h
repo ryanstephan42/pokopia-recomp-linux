@@ -47,7 +47,7 @@ std::string unsupported_report();
 // Runs fn on the render thread and waits for it. From the render thread itself it just calls fn.
 void run_on_render_thread(const std::function<void()>& fn);
 // Test and one-shot hook: runs fn(Frame&) on the render thread with a fresh command buffer, submits it and waits for the GPU.
-// Returns the serial of the submission.
+// Returns the completed submission's serial, or 0 on failure.
 uint64_t run_frame_sync(const std::function<void(struct Frame&)>& fn);
 // Brings the Vulkan layer up on a device without touching the NVN entry points (tests of nvn_gpu_*.cpp).
 bool init_for_test(gfx::Device& dev, gfx::Renderer* renderer = nullptr);

@@ -546,7 +546,7 @@ NXTEST(objects_that_are_not_ours_are_tolerated) {
     P<void(NVNqueue*, NVNsync*, NVNsyncCondition, int)>("nvnQueueFenceSync")(&q, &s, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
     CHECK(P<NVNboolean(NVNqueue*, const NVNsync*)>("nvnQueueWaitSync")(&q, &s) == 0);
     CHECK(static_cast<int>(P<NVNqueueGetErrorResult(NVNqueue*, NVNqueueErrorInfo*)>("nvnQueueGetError")(&q, nullptr)) ==
-          NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR);
+          NVN_QUEUE_GET_ERROR_RESULT_GPU_ERROR_UNKNOWN);
 
     CHECK(static_cast<int>(P<NVNsyncWaitResult(const NVNsync*, uint64_t)>("nvnSyncWait")(&s, 0)) ==
           NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);

@@ -7,7 +7,86 @@
 #include "nxrt/ftrace.h"
 
 #include <array>
+#include <chrono>
 #include <cstdlib>
+#include <future>
+#include <thread>
+
+namespace {
+std::atomic<bool> submit_entered{false}, release_submit{false};
+VkResult injected_result = VK_SUCCESS;
+VKAPI_ATTR VkResult VKAPI_CALL reject_submission(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) {
+    submit_entered.store(true);
+    while (!release_submit.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return injected_result;
+}
+
+bool check_failed_submission(nvnapp::App& app, VkResult failure) {
+    auto command = app.make_cmdbuf();
+    if (!command) return false;
+    const auto buffer = app.make_buffer(64);
+    std::memset(buffer.ptr, 0x5a, buffer.size);
+    app.api.nvnCommandBufferBeginRecording(command->obj.get());
+    app.api.nvnCommandBufferClearBuffer(command->obj.get(), buffer.address, buffer.size, 0x12345678);
+    const auto successful = nxrt::nvn::backend_stats().submits;
+    auto losses = std::make_shared<std::atomic<uint32_t>>(0);
+    const auto subscription = app.dev->on_device_lost([losses] { losses->fetch_add(1); });
+    submit_entered.store(false);
+    release_submit.store(false);
+    injected_result = failure;
+    bool recorded = false;
+    std::thread submission([&] {
+        nxrt::nvn::be::gpu::run_on_render_thread([&] {
+            const auto submit = vkQueueSubmit2;
+            vkQueueSubmit2 = reject_submission;
+            recorded = app.end_and_submit(*command) != 0;
+            vkQueueSubmit2 = submit;
+        });
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!submit_entered.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!submit_entered.load()) {
+        std::fputs("FAIL: fault injection did not reach the native queue before its watchdog\n", stderr);
+        std::_Exit(1);
+    }
+    app.api.nvnQueueFenceSync(app.queue.get(), app.sync.get(), NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    std::promise<NVNsyncWaitResult> result;
+    auto pending = result.get_future();
+    std::atomic<bool> waiter_started{false};
+    std::thread waiter([&] {
+        waiter_started.store(true);
+        result.set_value(app.api.nvnSyncWait(app.sync.get(), UINT64_MAX));
+    });
+    while (!waiter_started.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    release_submit.store(true);
+    submission.join();
+    if (pending.wait_for(std::chrono::seconds(1)) != std::future_status::ready) {
+        std::fputs("FAIL: native queue failure stranded an infinite guest sync wait\n", stderr);
+        std::_Exit(1);
+    }
+    const auto waited = pending.get();
+    waiter.join();
+    NVNqueueErrorInfo untouched{};
+    untouched.dummy[0] = 0x73;
+    const auto error = app.api.nvnQueueGetError(app.queue.get(), &untouched);
+    const bool lost = failure == VK_ERROR_DEVICE_LOST;
+    if (!recorded || waited != NVN_SYNC_WAIT_RESULT_FAILED ||
+        app.api.nvnSyncWait(app.sync.get(), 0) != NVN_SYNC_WAIT_RESULT_FAILED ||
+        error != NVN_QUEUE_GET_ERROR_RESULT_GPU_ERROR_UNKNOWN || untouched.dummy[0] != 0x73 ||
+        nxrt::nvn::backend_stats().submits != successful || nxrt::nvn::backend_can_present() ||
+        app.dev->device_lost() != lost || losses->load() != (lost ? 1u : 0u) ||
+        app.validation().errors ||
+        !std::all_of(buffer.ptr, buffer.ptr + buffer.size, [](uint8_t value) { return value == 0x5a; })) {
+        std::fputs("FAIL: rejected GPU work completed, hid its queue error, fabricated fault details or corrupted guest memory\n", stderr);
+        return false;
+    }
+    std::puts(lost ? "PASS: NVN device-loss submission fails guest waits without fabricated completion"
+                   : "PASS: NVN allocation-failed submission fails guest waits without pretending device loss");
+    return true;
+}
+}  // namespace
 
 int main() {
     nxrt::nvn::be::gpu::ShadowWriteDependency page;
@@ -78,6 +157,7 @@ int main() {
         }
         app.finish();
         std::puts("PASS: nonempty separate binds report all four unsupported operations; zero-count binds remain no-ops");
+        if (!check_failed_submission(app, generation == 1 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_DEVICE_LOST)) return 1;
         app.shutdown();
         if (nxrt::nvn::backend_installed() || nxrt::nvn::backend_can_present()) {
             std::fputs("FAIL: NVN readiness survived backend teardown\n", stderr);

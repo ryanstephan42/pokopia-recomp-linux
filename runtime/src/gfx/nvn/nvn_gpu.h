@@ -15,6 +15,8 @@ namespace nxrt::nvn::be::gpu {
 bool active();
 // True when the Vulkan back end can show debug labels (VK_EXT_debug_utils): the debug group commands are recorded only then. The stub reports false.
 bool debug_labels();
+// Sticky native queue failure; UNKNOWN does not invent a console MMU/engine fault classification.
+NVNqueueGetErrorResult queue_error();
 // Any thread. Count/report an unsupported operation; still log explicitly without a backend.
 void note_unsupported(const char* what);
 

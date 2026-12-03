@@ -1720,6 +1720,10 @@ void out_fetch(uint64_t addr, uint64_t size, bool by_fault) {
         bits_set(m->cpu_read.get(), (std::max(lo, base) - base) / kPageBytes, (std::min(hi, end) - 1 - base) / kPageBytes, true);
     }
     for (int waits = 0;; ) {
+        if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR) {
+            NXLOG_E(kTag, "compute out: cannot fetch from a halted NVN queue");
+            return;
+        }
         // rebuilt after every wait: entries may have changed or gone while the lock was free
         std::vector<size_t> idx, copy;
         uint64_t need = 0;
@@ -1736,9 +1740,16 @@ void out_fetch(uint64_t addr, uint64_t size, bool by_fault) {
             else { copy.push_back(i); need = std::max(need, e.serial); }
         }
         if (idx.empty()) return;
-        if (need && !serial_done(need) && !(rt && need >= cur) && waits < 8) {
+        if (need && !serial_done(need) && !(rt && need >= cur)) {
             lk.unlock();
-            if (!wait_serial(need, 5ull * 1000 * 1000 * 1000)) NXLOG_W(kTag, "compute out: waited 5 s for submission %llu to read its result", static_cast<unsigned long long>(need));
+            const bool completed = wait_serial(need, 5ull * 1000 * 1000 * 1000);
+            if (!completed) {
+                if (queue_error() != NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR || waits == 7) {
+                    NXLOG_E(kTag, "compute out: submission %llu did not complete; result not copied", static_cast<unsigned long long>(need));
+                    return;
+                }
+                NXLOG_W(kTag, "compute out: waited 5 s for submission %llu to read its result", static_cast<unsigned long long>(need));
+            }
             lk.lock();
             ++waits;
             continue;
