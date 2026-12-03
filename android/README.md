@@ -208,6 +208,10 @@ on `acc:u0` (100/140/160), requiring its PID descriptor and placeholder.
 Sessions share initialized state within that registration; re-registration
 creates a fresh generation. This does not register `acc:u1`, manufacture
 users/network IDs, discard thumbnails successfully, or open any saves.
+After initialization, GetUserExistence1 takes one checked16-byte Uid and
+answers upstream's bool: true only for the configured launch user, false
+for null or any other Uid (no InvalidUserId/UserNotExist error, unlike5/101).
+PID, buffers, handles or interfaces are refused; other queries stay unavailable.
 Account-switch-lock150 uses only the optional explicit policy passed to
 registration, after initialization. The default is unknown and explicitly
 refused, not the inherited Windows hard-coded false. An embedding may supply
@@ -607,7 +611,9 @@ generic `nv::InitCheck` remains refused.
 The combined retained-obs2 run actually passes both calls at201.018s, then
 stops on unsupported `acc:u0` command1 at201.885s: raw16, no PID, buffers,
 handles or input interfaces. The first-unsupported harness does not resume
-the guest; no guest Result/Break is observed. Independent retained-LVP
+the guest; no guest Result/Break is observed. The selective account registrar
+now answers that command1 (see `register_account_service()` above); its actual
+consumption is not yet observed. Independent retained-LVP
 host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
 The full ARM64 private target compiles/links and packages successfully.
 There are zero missing/new shader keys and no observed successful present.

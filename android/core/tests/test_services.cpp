@@ -276,6 +276,69 @@ NXTEST(streamplay_selective_rejects_malformed_and_unavailable_operations) {
     }
 }
 
+NXTEST(account_existence_reports_only_configured_launch_user_without_other_account_apis) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_account_service();
+    CHECK(!ipc::has_service("acc:u1"));
+    const auto& user = services::profile();
+    const auto unpublished = [](const auto& reply) {
+        return std::all_of(reply.out.begin(), reply.out.end(), [](uint8_t v) { return v == 0; }) && reply.copy.empty() &&
+               reply.move.empty() && reply.objects.empty();
+    };
+    auto account = nxsvc::connect("acc:u0");
+    REQUIRE(account.valid());
+    const auto handles = kernel::handle_count();
+    const auto launch = nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo);
+    const auto early = account.call(1, launch);
+    CHECK_EQ(early.result, kernel::kInvalidState);
+    CHECK(unpublished(early));
+    REQUIRE(account.call(160, nxsvc::Args().with_pid().u64(0)).ok());
+
+    struct Query { uint64_t hi, lo; uint8_t exists; };
+    const Query queries[] = {
+        {user.user_uid_hi, user.user_uid_lo, 1},
+        {0, 0, 0},
+        {user.user_uid_hi ^ 1, user.user_uid_lo, 0},
+        {user.user_uid_hi, user.user_uid_lo ^ 1, 0},
+        {user.user_uid_lo, user.user_uid_hi, 0},
+    };
+    REQUIRE(user.user_uid_hi != user.user_uid_lo);
+    for (const auto& query : queries) {
+        const auto reply = account.call(1, nxsvc::Args().u64(query.hi).u64(query.lo));
+        REQUIRE(reply.ok() && !reply.out.empty());
+        CHECK_EQ(reply.get<uint8_t>(0), query.exists);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        CHECK_EQ(kernel::handle_count(), handles);
+    }
+
+    const nxsvc::Args malformed[] = {
+        nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo).with_pid(),
+        nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo).buf_a(nullptr, 16),
+        nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo).hcopy(account.handle()),
+    };
+    for (const auto& args : malformed) {
+        const auto reply = account.call(1, args);
+        CHECK_EQ(reply.result, kernel::kInvalidCombination);
+        CHECK(unpublished(reply));
+    }
+    for (uint32_t command : {0u, 2u, 3u, 4u, 50u, 51u, 52u, 110u, 111u, 130u, 131u, 141u}) {
+        const auto reply = account.call(command, launch);
+        CHECK_EQ(reply.result, kernel::kStubService);
+        CHECK(unpublished(reply));
+    }
+    CHECK_EQ(kernel::handle_count(), handles);
+
+    auto domain = nxsvc::connect("acc:u0");
+    REQUIRE(domain.valid() && domain.to_domain() == 1u);
+    const auto truncated = domain.call(1, nxsvc::Args().u64(user.user_uid_hi));
+    CHECK_EQ(truncated.result, kernel::kInvalidSize);
+    CHECK(unpublished(truncated));
+    const auto shared = domain.call(1, launch);
+    REQUIRE(shared.ok() && !shared.out.empty());
+    CHECK_EQ(shared.get<uint8_t>(0), 1u);
+}
+
 NXTEST(misc_empty_databases_no_devices_and_backup_settings) {
     Environment env;
     auto mii = nxsvc::connect("mii:u");

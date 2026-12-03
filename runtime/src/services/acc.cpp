@@ -327,6 +327,19 @@ void register_account_service(std::optional<bool> user_account_switch_locked) {
                 if (requested.null()) return res(124, 20);
                 return requested == uid ? 0 : res(124, 100);
             };
+            s.add_cmd(1, "GetUserExistence", [initialized, uid](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
+                if (!initialized->load(std::memory_order_acquire)) return kernel::kInvalidState;
+                if (req.in_size < sizeof(Uid)) return kernel::kInvalidSize;
+                if (req.has_pid || !req.in_copy.empty() || !req.in_move.empty() || !req.in_services.empty() ||
+                    !req.a.empty() || !req.b.empty() || !req.w.empty() || !req.x.empty() || !req.c.empty()) {
+                    NXLOG_W("acc", "GetUserExistence takes only a UID: no PID, buffers, handles or input interfaces");
+                    return kernel::kInvalidCombination;
+                }
+                // Upstream answers false, not InvalidUserId/UserNotExist, for a null or unknown UID.
+                const auto requested = arg_uid(req, 0);
+                rsp.push<uint8_t>(!requested.null() && requested == uid ? 1 : 0);
+                return 0;
+            });
             s.add_cmd(101, "GetBaasAccountManagerForApplication",
                       [validate_user](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
                 if (const auto result = validate_user(req)) return result;
