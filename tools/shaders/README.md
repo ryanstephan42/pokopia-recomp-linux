@@ -74,6 +74,8 @@ Requires the SPIRV-Cross development headers and core library. For resumable bat
 
 On a **confirmed fixed 64-lane device**, translate into a **separate cache** with `--subgroup-size 64` (single or batch). This enables Ryujinx's existing 32-lane guest warp lowering: read the calling half's ballot word, mask the guest lane ID, and shuffle within that half. It does not enable subgroup operations on an unsupported shader stage, set a Vulkan pipeline subgroup size, or emulate 32 lanes on a 4- or 8-lane device. The default is still 32. Do not mix the two target caches: the guest code hashes do not encode the host width.
 
+An explicit batch size starts a fresh directory with `subgroup_size.txt` (`32` or `64`, ASCII, newline). Keep this file beside `results.tsv`, **inside** the cache directory; `NXSPACK1` remains a separate sibling file. A declaration records the translator target, not pack completeness, device support or a successful draw. Batch and single SPIR-V output refuse a conflicting marker. Untagged desktop batches remain untagged by default. Never add a marker by hand to a mixed cache or an old pack. Stage shards separately with the same explicit width, check the markers before combining, and do not write into a cache concurrently with another translator or an active renderer.
+
 ## Stand-in corpus
 
 Real Maxwell binaries, made from freely licensed sources: Sascha Willems' Vulkan GLSL samples (MIT, commit `1cbc8d87`) rewritten by

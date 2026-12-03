@@ -98,6 +98,7 @@ namespace SpirvHarness
         {
             bool glsl = args.Contains("--glsl");
             string output = Opt(args, "-o", Path.ChangeExtension(args[0], glsl ? ".glsl" : ".spv"));
+            if (!glsl) CheckSubgroupTarget(Path.GetDirectoryName(Path.GetFullPath(output)), false);
             string glslcPath = Opt(args, "--glslc", null);
             Result r = Translate(File.ReadAllBytes(args[0]), File.ReadAllBytes(args[1]), out byte[] spv, glsl, glslcPath);
             if (spv != null) File.WriteAllBytes(output, spv);
@@ -372,6 +373,28 @@ namespace SpirvHarness
             }
         }
 
+        // A cache hash identifies guest code, not its host warp specialization. Never bless old binaries by
+        // retroactively tagging an unmarked cache, including a sibling pack that could shadow new loose files.
+        static void CheckSubgroupTarget(string dir, bool create)
+        {
+            string path = Path.Combine(dir, "subgroup_size.txt");
+            string width = StaticGpuAccessor.HostSubgroupSize == 64 ? "64" : "32";
+            if (File.Exists(path))
+            {
+                string recorded = Encoding.ASCII.GetString(File.ReadAllBytes(path)).Trim(' ', '\t', '\r', '\n', '\v', '\f');
+                if (recorded != width)
+                    throw new ArgumentException("Existing subgroup_size.txt is invalid or disagrees with the requested width; use a separate cache");
+            }
+            else if (create)
+            {
+                string pack = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + ".preload.pack";
+                if (Directory.EnumerateFileSystemEntries(dir).Any() || File.Exists(pack) || File.Exists(pack + ".new"))
+                    throw new ArgumentException("Cannot specialize an unmarked nonempty cache or existing pack; use a fresh directory");
+                using FileStream file = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                file.Write(Encoding.ASCII.GetBytes(width + "\n"));
+            }
+        }
+
         static int Batch(string[] args)
         {
             // --reflect <Ampere corpus>: find each block's GLSLC output (reflection section) by code hash.
@@ -390,6 +413,7 @@ namespace SpirvHarness
 
             List<Job> jobs = LoadJobs(root);
             if (limit > 0) jobs = jobs.Take(limit).ToList();
+            CheckSubgroupTarget(outDir, args.Contains("--subgroup-size"));
             Console.WriteLine($"{jobs.Count} distinct code blocks, {jobsN} jobs, validation {(validate ? targetEnv : "off")}");
 
             ConcurrentBag<Result> results = new();
