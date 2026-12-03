@@ -760,6 +760,30 @@ NXTEST(romfs_vanished_and_shrunken_sources_fail) {
 }
 
 #ifndef _WIN32
+#ifdef O_PATH
+NXTEST(romfs_posix_traverses_search_only_ancestors_without_listing_them) {
+    if (geteuid() == 0) {
+        nxtest::skip("requires an unprivileged user for directory permissions");
+        return;
+    }
+    TempTree t;
+    const auto data = pattern(64, 7);
+    write_host(t.root, {{"/private/value", false, data}});
+    struct RestorePermissions {
+        std::filesystem::path path;
+        ~RestorePermissions() { chmod(path.c_str(), 0700); }
+    } restore{t.root};
+    REQUIRE(chmod(t.root.c_str(), 0100) == 0);
+    RomfsImage img;
+    REQUIRE(build_from(t.root / "private", img));
+    uint64_t offset = 0;
+    REQUIRE(img.file_extent("/value", &offset, nullptr));
+    std::vector<uint8_t> got(data.size());
+    REQUIRE(img.read(offset, got.data(), got.size()));
+    CHECK(got == data);
+}
+#endif
+
 NXTEST(romfs_posix_rejects_symlinks_and_special_files) {
     TempTree t;
     TempTree outside;

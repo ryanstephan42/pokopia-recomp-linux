@@ -124,11 +124,18 @@ struct PosixFd {
     ~PosixFd() { if (h >= 0) close(h); }
 };
 
+#ifdef O_PATH
+// Android's app-data ancestors permit traversal but not directory listing.
+constexpr int kDirectorySearchAccess = O_PATH;
+#else
+constexpr int kDirectorySearchAccess = O_RDONLY;
+#endif
+
 // Walk every component, including the configured root's ancestors, without following symlinks.
 // The retained root descriptor also pins the tree if the root pathname is later replaced.
 std::shared_ptr<PosixFd> open_beneath(int base, const std::string& path, bool directory) {
     if (path.empty() || path.find('\0') != std::string::npos) return {};
-    auto dir = std::make_shared<PosixFd>(openat(base, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    auto dir = std::make_shared<PosixFd>(openat(base, ".", kDirectorySearchAccess | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (dir->h < 0) return {};
     size_t start = 0;
     while (start < path.size()) {
@@ -137,7 +144,7 @@ std::shared_ptr<PosixFd> open_beneath(int base, const std::string& path, bool di
         const std::string component = path.substr(start, end - start);
         const bool last = end == path.size();
         if (component.empty() || component == "..") return {};
-        int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+        int flags = (last ? O_RDONLY : kDirectorySearchAccess) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
         if (!last || directory) flags |= O_DIRECTORY;
         auto next = std::make_shared<PosixFd>(openat(dir->h, component.c_str(), flags));
         if (next->h < 0) return {};
@@ -150,7 +157,7 @@ std::shared_ptr<PosixFd> open_beneath(int base, const std::string& path, bool di
 std::shared_ptr<PosixFd> open_root(const std::string& path) {
     if (path.empty() || path.find('\0') != std::string::npos) return {};
     const bool absolute = path.front() == '/';
-    PosixFd base(open(absolute ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    PosixFd base(open(absolute ? "/" : ".", kDirectorySearchAccess | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (base.h < 0) return {};
     // Empty and "." components are harmless in a root path; ".." remains forbidden.
     std::string clean;
