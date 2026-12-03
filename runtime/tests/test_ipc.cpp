@@ -1074,6 +1074,54 @@ NXTEST(posix_performance_notifications_and_events_follow_actual_transitions) {
     CHECK(a.messages() == std::vector<uint32_t>({95}));
 }
 
+NXTEST(posix_operation_mode_cache_event_is_manual_shared_and_tracks_real_transitions) {
+    AppletWire a;
+    nxrt::svc_init();
+    nxrt::svc_register_sync_group();
+    auto event = [&] {
+        const auto reply = a.call(a.functions, 210);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK(reply.msg.copy.size() == 1 && reply.msg.move.empty());
+        return reply.msg.copy.empty() ? 0u : reply.msg.copy[0];
+    };
+    auto mode = [&] { return at32(a.call(a.common, 5).msg.raw, 16) & 0xffu; };
+    auto reset = [&](uint32_t handle) {
+        ::Ctx c{};
+        c.x[0] = handle;
+        nxrt::svc_dispatch(&c, 0x17);
+        CHECK_EQ(c.x[0], uint64_t{0});
+    };
+    const uint32_t first = event(), second = event();
+    auto one = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(first);
+    auto two = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(second);
+    REQUIRE(one && two);
+    CHECK(!one->writable && !two->writable && !one->signaled() && !two->signaled());
+    const uint32_t initial = mode();
+    a.messages();
+    nxrt::services::amctl::set_docked(!initial);
+    CHECK(one->signaled() && two->signaled());
+    CHECK_EQ(mode(), 1u - initial);
+    CHECK(one->signaled()); // Reading the mode does not acknowledge the manual event.
+    CHECK(a.messages().empty()); // Refresh does not require the separate message subscription.
+    reset(first);
+    CHECK(!one->signaled() && !two->signaled());
+    nxrt::services::amctl::set_docked(!initial);
+    CHECK(!two->signaled());
+    nxrt::kernel::handle_close(first);
+    CHECK_EQ(result_of(a.call(a.self, 11, pack(uint8_t{1}))), 0u);
+    CHECK_EQ(result_of(a.call(a.self, 12, pack(uint8_t{1}))), 0u);
+    nxrt::services::amctl::set_docked(initial);
+    CHECK(two->signaled());
+    CHECK(a.messages() == std::vector<uint32_t>({30, 31}));
+    reset(second);
+    nxrt::services::am_reset();
+    const uint32_t next_handle = event();
+    auto next = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(next_handle);
+    REQUIRE(next && !next->signaled());
+    nxrt::services::amctl::set_docked(!mode());
+    CHECK(next->signaled() && !two->signaled());
+}
+
 NXTEST(posix_performance_functions_share_the_overclock_request_and_use_boolean_payloads) {
     AppletWire a;
     const auto performance = a.sub(a.proxy, 40);
@@ -1257,7 +1305,7 @@ NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_cha
         refused(a.common, command);
     for (uint32_t command : {40u, 44u, 1000u, 2402u})
         refused(a.self, command);
-    for (uint32_t command : {25u, 26u, 37u, 50u, 66u, 100u, 130u, 140u, 141u, 150u, 151u, 160u, 210u})
+    for (uint32_t command : {25u, 26u, 37u, 50u, 66u, 100u, 130u, 140u, 141u, 150u, 151u, 160u})
         refused(a.functions, command);
     for (uint32_t command : {1u, 2u, 3u, 4u, 5u}) refused(a.system, command);
     refused(a.system, 1, pack(uint32_t{1}));

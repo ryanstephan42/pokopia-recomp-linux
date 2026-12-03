@@ -84,7 +84,14 @@ Operation/performance-mode subscriptions emit messages 30/31 only on actual
 transitions; repeated docking does not duplicate them. The default-resolution
 event signals when that virtual resolution changes. Startup-logo message 95
 is queued once after subscription (there is no host startup logo), and
-`NotifyRunning` retains the application-running state. Missing producers
+`NotifyRunning` retains the application-running state.
+ApplicationFunctions210 now returns a readable manual
+operation-mode cache refresh event, driven by actual virtual dock/handheld
+transitions independently of the separate message30 subscription. The SDK
+initializes its cache with the real mode, then polls/clears this event before
+refreshing; the descriptive command name is not an official SDK export.
+Old event generations do not subscribe to a new applet state after reset.
+Other missing producers
 remain named failures: enabling configuration-change notifications, APM
 performance events, host sleep/button arbitration, capture/VI/VR, save
 extension, identity and external notification events are not simulated with

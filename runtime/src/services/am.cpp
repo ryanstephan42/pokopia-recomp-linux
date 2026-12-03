@@ -111,6 +111,7 @@ struct AmState {
     std::array<uint32_t, 2> performance_config{0x00020003, 0x00020004};
     bool cpu_overclock_enabled = false;
     ServiceEvent resolution_event{false};
+    ServiceEvent operation_mode_refresh_event{false};
     uint32_t graphics_scale = 10;
     bool graphics_scale_notify = false;
 #endif
@@ -1693,7 +1694,23 @@ ServicePtr make_application_functions() {
         s.add_cmd(150, "GetNotificationStorageChannelEvent", ignored("GetNotificationStorageChannelEvent: no notification producer"));
         s.add_cmd(151, "TryPopFromNotificationStorageChannel", ignored("TryPopFromNotificationStorageChannel: no notification producer"));
         s.add_cmd(160, "GetHealthWarningDisappearedSystemEvent", ignored("GetHealthWarningDisappearedSystemEvent: no health-warning provider"));
-        s.add_cmd(210, "GetUnknownEvent210", ignored("IApplicationFunctions Cmd210: unknown event semantics"));
+        // The SDK polls/clears this manual event before refreshing its operation-mode cache.
+        s.add_cmd(210, "GetOperationModeRefreshEvent", [](Request&, Response& rsp) -> uint32_t {
+            std::lock_guard guard(mu());
+            try {
+                rsp.out_copy.reserve(rsp.out_copy.size() + 1);
+                const auto handle = st().operation_mode_refresh_event.new_handle();
+                if (!handle) {
+                    NXLOG_W("am", "GetOperationModeRefreshEvent: no kernel handle available");
+                    return kernel::kOutOfHandles;
+                }
+                rsp.out_copy.push_back(handle);
+            } catch (const std::bad_alloc&) {
+                NXLOG_W("am", "GetOperationModeRefreshEvent: allocation failed");
+                return kernel::kOutOfMemory;
+            }
+            return 0;
+        });
 #endif
     });
 }
@@ -1870,6 +1887,9 @@ void set_docked(bool docked) {
     default_resolution(docked, &w, &h);
 #endif
     st().docked = docked;
+#ifndef _WIN32
+    st().operation_mode_refresh_event.signal();
+#endif
     if (st().operation_notify) queue_message(kMsgOperationModeChanged);
 #ifdef _WIN32
     if (st().performance_notify) queue_message(kMsgPerformanceModeChanged);
