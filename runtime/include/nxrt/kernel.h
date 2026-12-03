@@ -194,7 +194,7 @@ int sched_current_core();
 void sched_set_process_priority(bool interactive);
 void sched_apply(KThread& t);            // (re)applies affinity + priority of t to its host thread
 std::string sync_wait_report();          // the guest threads blocked in WaitForAddress / process-wide keys / mutex hand-overs, with the word each waits on (watchdog dump; never blocks)
-void yield_host();                       // the calling thread offers its processor to another ready thread (SwitchToThread), unless the starvation guard aged it
+void yield_host();                       // offers the host processor; Windows retains its starvation-guard exception
 void starvation_guard_start();           // ages guest threads the host leaves ready but never runs (starvation_guard.cpp, [sched] starvation_guard)
 void starvation_guard_stop();
 uint64_t starvation_boosts();            // boosts given so far
@@ -208,6 +208,8 @@ constexpr uint64_t kTickHzSwitch1 = 19200000;   // Switch 1 system tick (CNTFRQ_
 constexpr uint64_t kTickHzSwitch2 = 31250000;   // Switch 2 system tick (SDK 20.5 for Switch 2 uses 31.25 MHz)
 uint64_t tick_hz();                      // the registered game's platform tick frequency
 void sleep_ns(int64_t ns);               // high-resolution sleep; <= 0 yields
+// POSIX: may park at the lifecycle gate in an outer SVC. Call without subsystem
+// locks/borrowed guest pointers; blocked hooks run active, between gated host sleeps.
 
 // ---- kernel-level synchronisation (the SVC semantics; kernel_sync.cpp) -------------------------------------------------------
 // ArbitrateLock / WaitProcessWideKeyAtomic / WaitForAddress ... operate on guest memory words. Exposed for tests and for HLE code.

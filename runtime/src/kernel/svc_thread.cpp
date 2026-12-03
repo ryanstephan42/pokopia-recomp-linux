@@ -48,12 +48,6 @@ void svc_exit_process(::Ctx* c) {
     ExitProcess(0);
 }
 
-void svc_sleep_thread(::Ctx* c) {              // x0 ns (0, -1, -2 = yield variants)
-    int64_t ns = static_cast<int64_t>(X(c, 0));
-    if (ns > 0) sleep_ns(ns);
-    else yield_host();
-}
-
 void svc_set_thread_priority(::Ctx* c) {       // w0 handle, w1 priority
     auto t = handle_as<KThread>(static_cast<uint32_t>(X(c, 0)));
     if (!t) return svc_ret(c, kInvalidHandle);
@@ -121,7 +115,7 @@ void svc_return_from_exception(::Ctx* c) {
 void svc_register_thread_group() {
     svc_register(0x07, svc_exit_process);
     svc_register_thread_core_group();
-    svc_register(0x0B, svc_sleep_thread);
+    svc_register_thread_sleep_group();
     svc_register_thread_query_group();
     svc_register(0x0D, svc_set_thread_priority);
     svc_register(0x0E, svc_get_thread_core_mask);

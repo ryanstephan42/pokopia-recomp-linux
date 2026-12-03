@@ -38,6 +38,7 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/kernel/svc_info.cpp"
   "${runtime}/src/kernel/svc_thread_query.cpp"
   "${runtime}/src/kernel/svc_thread_core.cpp"
+  "${runtime}/src/kernel/svc_thread_sleep.cpp"
   "${runtime}/src/kernel/svc_sync.cpp"
   "${runtime}/src/kernel/svc_ipc.cpp"
   "${runtime}/src/ipc/hipc.cpp"

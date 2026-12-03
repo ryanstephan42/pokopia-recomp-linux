@@ -4,6 +4,8 @@
 #include <windows.h>
 #else
 #include <chrono>
+#include <thread>
+#include "nxrt/lifecycle.h"
 #endif
 
 #include <string>
@@ -127,6 +129,35 @@ void sleep_ns(int64_t ns) {
     const int64_t until = qpc_ns() + ns;
     for (int64_t rem = ns; rem > 0; rem = until - qpc_ns()) {
         if (rem <= kSlice) return sleep_once(rem);
+        sleep_once(kSlice);
+        fn();
+    }
+}
+#else
+void yield_host() { std::this_thread::yield(); }
+
+namespace {
+void sleep_once(int64_t ns) {
+    // No guest pointers or subsystem locks survive this wait. Nested/protected
+    // callers cannot become quiescent; blocked hooks run only after the resume gate.
+    const bool quiescent = lifecycle::begin_quiescent_wait();
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    if (quiescent) lifecycle::end_quiescent_wait();
+}
+}
+
+void sleep_ns(int64_t ns) {
+    if (ns <= 0) return yield_host();
+    constexpr int64_t kSlice = 10000000;
+    void (*fn)() = ns > kSlice ? detail::blocked_hook_here() : nullptr;
+    if (!fn) return sleep_once(ns);
+    const auto start = std::chrono::steady_clock::now();
+    // Subtract elapsed time instead of adding ns to an absolute deadline: the
+    // guest can request the full signed timer range without overflowing it.
+    for (int64_t remaining = ns; remaining > 0;
+         remaining = ns - std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now() - start).count()) {
+        if (remaining <= kSlice) return sleep_once(remaining);
         sleep_once(kSlice);
         fn();
     }

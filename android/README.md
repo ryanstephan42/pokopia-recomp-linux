@@ -592,3 +592,26 @@ The same target cross-builds with the NDK toolchain, `ANDROID_PLATFORM=android-2
 and either `ANDROID_ABI=x86_64` or `arm64-v8a`, with `-Werror`. These checks do
 not demonstrate Android gameplay, rendered text, a host keyboard UI or phone
 storage integration; those remain the embedding's integration work.
+## POSIX SleepThread
+
+The shared `svc_thread_sleep.cpp` registers SVC `0x0B` on both platforms.
+Positive signed nanoseconds sleep; zero and negative values yield as upstream
+does. This is a void SVC: it does not replace `x0` with a result code. Windows
+retains its existing timer, short-sleep and scheduler behavior. POSIX uses native
+host sleep/yield through the existing `sleep_ns` / `yield_host` APIs, not a new
+console scheduler or priority provider.
+
+A positive POSIX sleep is an audited quiescent wait only at an outer SVC
+boundary. Its expiry must pass the lifecycle resume gate before returning.
+Calls nested in a protected host callback remain active until that callback
+drains. As with other audited waits, callers must not retain subsystem locks or
+borrowed guest pointers. Long sleeps on the registered blocked-hook thread use
+the upstream 10 ms slices, with each hook run active after the resume gate;
+hook execution itself is never reported as quiescent. Time spent suspended
+counts toward the host sleep duration.
+
+The `svc_sleep` CTest group in `nxrt_posix_core_tests` drives a real guest
+worker through the observed 1 ms request, an 80 us poll and the three yield
+variants, then checks sleep expiry, blocked hooks and nested/protected calls
+across suspension. This public-source fixture does not establish a new private
+Android boot or device milestone.

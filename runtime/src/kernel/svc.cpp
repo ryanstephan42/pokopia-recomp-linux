@@ -145,8 +145,9 @@ void svc_init() {
 #else
         svc_register_thread_query_group();
         svc_register_thread_core_group();
+        svc_register_thread_sleep_group();
         svc_register_sync_group();
-        NXLOG_W("svc", "POSIX core: memory/bootstrap, thread lifecycle/affinity/waits/queries and IPC transport; console priorities and remaining thread SVCs unavailable");
+        NXLOG_W("svc", "POSIX core: memory/bootstrap, thread lifecycle/affinity/waits/sleep/queries and IPC transport; console priorities and remaining thread SVCs unavailable");
 #endif
         size_t n = 0;
         for (auto* h : g_handlers) n += h != nullptr;
