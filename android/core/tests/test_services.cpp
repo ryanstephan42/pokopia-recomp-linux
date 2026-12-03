@@ -646,6 +646,66 @@ NXTEST(bsd_selective_init_refuses_malformed_requests_and_releases_with_last_clie
     CHECK(other.call(36, bsd_register_client()).ok());
 }
 
+NXTEST(bcat_selective_root_is_owned_until_last_domain_session_closes) {
+    Environment env;
+    ipc::registry_reset();
+    auto bsd = std::make_shared<ipc::Service>("bsd:s");
+    ipc::register_service("bsd:s", [bsd] { return bsd; });
+    services::register_bcat_service();
+    CHECK(ipc::make_service("bsd:s") == bsd);
+    for (const char* name : {"bcat:a", "bcat:m", "bcat:s", "ssl:s", "ssl", "nifm:u", "sfdnsres", "stpl:u"})
+        CHECK(!ipc::has_service(name));
+    const auto handles = kernel::handle_count();
+    auto root = nxsvc::connect("bcat:u");
+    REQUIRE(root.valid());
+    REQUIRE(root.to_domain() == 1u);
+    std::weak_ptr<ipc::Service> service;
+    std::weak_ptr<ipc::DomainState> domain;
+    {
+        const auto session = kernel::handle_as<ipc::KSession>(root.handle());
+        REQUIRE(session && session->domain && session->dom);
+        service = session->svc;
+        domain = session->dom;
+    }
+    auto pooled1 = clone_session(root, 0);
+    auto pooled2 = clone_session(root, 0);
+    REQUIRE(pooled1.valid() && pooled2.valid());
+    REQUIRE(pooled1.to_domain() == 1u);
+    REQUIRE(pooled2.to_domain() == 1u);
+    root.close();
+    CHECK(!service.expired() && !domain.expired());
+    pooled1.close();
+    CHECK(!service.expired() && !domain.expired());
+    const auto refused = pooled2.call(0, nxsvc::Args().with_pid().u64(0));
+    CHECK_EQ(refused.result, kernel::kStubService);
+    CHECK(refused.copy.empty() && refused.move.empty() && refused.objects.empty());
+    pooled2.close();
+    CHECK(service.expired() && domain.expired());
+    CHECK_EQ(kernel::handle_count(), handles);
+}
+
+NXTEST(bcat_root_refuses_content_and_delivery_without_publishing_objects) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_bcat_service();
+    auto root = nxsvc::connect("bcat:u");
+    REQUIRE(root.valid());
+    REQUIRE(root.to_domain() == 1u);
+    uint8_t* output = guest_buffer(mem::kPage);
+    REQUIRE(output);
+    std::memset(output, 0xA5, mem::kPage);
+    const auto handles = kernel::handle_count();
+    for (uint32_t command : {0u, 1u, 2u, 999u}) {
+        const auto reply = root.call(command, nxsvc::Args().with_pid().u64(0)
+            .buf_a(nullptr, 16).buf_b(output, mem::kPage));
+        CHECK_EQ(reply.svc_rc, kernel::kOk);
+        CHECK_EQ(reply.result, kernel::kStubService);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xA5; }));
+        CHECK_EQ(kernel::handle_count(), handles);
+    }
+}
+
 NXTEST(album_rejects_unreadable_images_before_filesystem_side_effects) {
     Environment env;
     Directory dir;

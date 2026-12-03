@@ -565,6 +565,16 @@ resolver, DNS or host network is behind them. RegisterClient 0/33 and every
 other BSD command remain kStubService, and no other network service is
 registered. This is local initialization discovery, not working networking.
 
+`register_bcat_service()` selectively exposes only the `bcat:u` root for
+the existing CMIF domain/session controls. Real `KSession`/`DomainState`
+ownership keeps it alive across the SDK's session pool and releases it on
+the last close. The bounded SDK initializer trace predicts acquisition,
+domain conversion and pooling only; no BCAT command has been observed.
+Every BCAT method, including creator0/1/2, remains `kStubService`. This does
+not select upstream's virtual empty-cache/completed-sync policy, create
+content objects/files, or enable background delivery, downloads or networking.
+Other BCAT aliases, SSL/NIFM/DNS and broad network registration are untouched.
+
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
 every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
 and set `[pl] font_dir` to that directory. POSIX does not load console BFTTF

@@ -58,6 +58,8 @@ void network_reset();
 // Selective bsd:s client initialization only: Cmd36 registration and StartMonitoring, one live local client per process,
 // released with its last session. No sockets, resolver or host networking; other BSD commands stay unsupported.
 void register_socket_service();
+// Selective bcat:u root for CMIF domain/session controls only; no BCAT content or delivery commands.
+void register_bcat_service();
 #endif
 #ifndef _WIN32
 // Explicit account-switch policy: application metadata or an embedding's documented port/user setting.

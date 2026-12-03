@@ -1388,6 +1388,13 @@ void register_socket_service() {
     auto state = std::make_shared<BsdInit>();
     add("bsd:s", [state] { return make_bsd_init(state); });
 }
+
+void register_bcat_service() {
+    // The inspected initializer only acquires this root and uses CMIF domain/session controls.
+    // KSession/DomainState own its lifetime; no BCAT backend or empty-cache policy is selected.
+    // In particular, do not expose upstream's creator commands and completed-sync stand-ins.
+    add("bcat:u", [] { return std::make_shared<ipc::Service>("nn::bcat::detail::ipc::IServiceCreator"); });
+}
 #endif
 
 void network_reset() {
