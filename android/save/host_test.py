@@ -83,7 +83,7 @@ def main():
     run(unknown, "seed", False, contains="unknown, unsafe")
     symlink = root / "symlink"
     symlink.symlink_to(state, target_is_directory=True)
-    run(symlink, "verify", False, contains="without symlinks")
+    run(symlink, "verify", False, contains="without symlinks (errno=")
     unsafe = root / "unsafe-file"
     unsafe.mkdir(mode=0o700)
     (unsafe / "synthetic-v1.bundle").symlink_to(state / "synthetic-v1.bundle")

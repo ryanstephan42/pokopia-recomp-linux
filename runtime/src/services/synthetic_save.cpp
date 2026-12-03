@@ -36,6 +36,11 @@ struct Fd {
 [[noreturn]] void fail(const char* step) {
     throw std::runtime_error(std::string("synthetic save: ") + step);
 }
+[[noreturn]] void fail_errno(const char* step) {
+    const int code = errno;
+    throw std::runtime_error(std::string("synthetic save: ") + step
+        + " (errno=" + std::to_string(code) + ": " + std::strerror(code) + ")");
+}
 bool private_stat(const struct stat& st, bool directory) {
     return (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))
         && st.st_uid == geteuid() && !(st.st_mode & 0077)
@@ -85,9 +90,10 @@ struct Store {
     }
     void inspect() const {
         struct stat st{};
-        if (fstat(root.n, &st) || !private_stat(st, true)) fail("root is no longer private");
+        if (fstat(root.n, &st)) fail_errno("stat private root");
+        if (!private_stat(st, true)) fail("root is no longer private");
         Fd scan(openat(root.n, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (scan.n < 0) fail("open root for validation");
+        if (scan.n < 0) fail_errno("open root for validation");
         DIR* dir = fdopendir(dup(scan.n));
         if (!dir) fail("list root");
         bool bad = false;
@@ -109,7 +115,7 @@ struct Store {
     explicit Store(const std::string& directory) {
         if (!valid_path(directory) || directory == "/") fail("explicit absolute normalized root required");
         Fd current(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC));
-        if (current.n < 0) fail("open root anchor");
+        if (current.n < 0) fail_errno("open root anchor");
         size_t start = 1;
         while (start < directory.size()) {
             auto end = directory.find('/', start);
@@ -118,19 +124,21 @@ struct Store {
             const bool final = end == directory.size();
             bool created = false;
             if (final && mkdirat(current.n, part.c_str(), 0700)) {
-                if (errno != EEXIST) fail("create dedicated private root");
+                if (errno != EEXIST) fail_errno("create dedicated private root");
             } else if (final) {
                 created = true;
             }
             const int next = openat(current.n, part.c_str(),
                 (final ? O_RDONLY : O_PATH) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (next < 0) fail("open explicit root without symlinks");
+            if (next < 0) fail_errno("open explicit root without symlinks");
             Fd next_fd(next);
             struct stat component{};
-            if (fstat(next, &component) || !S_ISDIR(component.st_mode)) fail("non-directory root component");
+            if (fstat(next, &component)) fail_errno("stat explicit root component");
+            if (!S_ISDIR(component.st_mode)) fail("non-directory root component");
             if (created) {
                 Fd parent_fd(openat(current.n, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-                if (parent_fd.n < 0 || fsync(parent_fd.n)) fail("persist dedicated root creation");
+                if (parent_fd.n < 0) fail_errno("open parent for dedicated root creation");
+                if (fsync(parent_fd.n)) fail_errno("persist dedicated root creation");
             }
             ::close(current.n);
             current.n = next;
