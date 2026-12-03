@@ -447,6 +447,68 @@ ASTC library in that check was the normal Release build). The complete
 `pokopia_graphics` guest/NVN shared library cross-linked for Android 28,
 ARM64-v8a with NDK `28.1.13356709`; this is a build result, not a phone run.
 
+### Conservative fragment ordering (prepared path)
+
+The production Device queries/enables EXT rasterization-order attachment access,
+or its ARM alias, when advertised. It exposes color attachment ordering separately
+from native pixel, sample and shading-rate interlock. Attachment access does **not**
+raise `NVN_DEVICE_INFO_SUPPORTS_FRAGMENT_SHADER_INTERLOCK`.
+
+`nxrt/fragment_ordering.h` provides a bounded ordered-color pipeline admission
+helper. Its input is an **already-lowered** fragment shader reading one
+single-sample input attachment and writing that same unblended color attachment.
+It checks the shader/resource/state shape before setting both the subpass and
+color-blend raster-order flags. The only descriptor is a direct, non-array
+subpass input at set0/binding0/input-index0; its bound view must name the same
+attachment. Built-ins, other image types, samplers, UBOs/SSBOs, native interlocks,
+multisampling, depth/stencil and resolve attachments are not admitted. Refusal
+leaves both state objects unchanged. This is not a full SPIR-V validator.
+
+Raster order makes supported color read/modify/write operations deterministic
+across overlapping primitives **within a draw**, as well as across draws. There
+is no shader spinlock, interlock-instruction stripping or assumption that a draw
+barrier serializes primitives. All production NVN shader-module variants now
+preflight declared native interlock capabilities and execution modes against the
+corresponding enabled device features. A native storage-image/SSBO interlock
+request is explicitly refused before module creation when unavailable; color
+attachment ordering cannot substitute for it.
+
+This prepares a real framebuffer-only ordering route, **not an automatic NVN
+interlock fallback**. No guest shader has been inspected or lowered into it.
+The helper uses a classic render pass/subpass; current NVN pipelines use dynamic
+rendering, so guest use also needs an explicit render-pass/local-read integration.
+General storage-resource emulation, shader translation, multisample/depth
+specializations, Adreno execution, game frames and performance remain unproved.
+No universally correct arbitrary-storage fallback is claimed.
+
+Build and run the owned fixture from the repository root, selecting software
+ICDs explicitly (SDK paths below are local examples):
+
+```sh
+flock /tmp/pokopia-heavy.lock cmake --build android/build/graphics-host \
+  --target pokopia_fragment_ordering_probe pokopia_nvn_device_caps_tests -j2
+ctest --test-dir android/build/graphics-host \
+  -R '^android_nvn_device_capabilities$' --output-on-failure
+VULKAN=/home/r/Android/Sdk/emulator/lib64/vulkan
+for driver in lvp vk_swiftshader; do
+  env -u DISPLAY -u WAYLAND_DISPLAY \
+    VK_DRIVER_FILES="$VULKAN/${driver}_icd.json" LD_LIBRARY_PATH="$VULKAN" \
+    VK_LAYER_PATH="$VULKAN/layers" VK_LOADER_LAYERS_DISABLE='~implicit~' \
+    LP_NUM_THREADS=2 flock /tmp/pokopia-heavy.lock \
+    android/build/graphics-host/pokopia_fragment_ordering_probe
+done
+```
+
+Each supported route checks 24 exact 32x16 uint readbacks: four primitive orders,
+two noncommutative RMW families and eight overlapping fullscreen primitives
+partitioned into one/two/eight draws. Forward/reverse answers must differ; no
+commutative counter or successful pipeline creation stands in for ordering.
+The fixture also checks pixel/sample/shading-rate admission independently,
+unsupported storage, malformed modules, missing features and rejected attachment
+states. LVP passed attachment ordering and native ordered pixel-interlock/SSBO
+readback. SwiftShader passed attachment ordering and explicitly refused native
+storage interlock. Both had zero Vulkan validation warnings/errors.
+
 ### Explicit memory milestones
 
 The reusable `nxrt_android_telemetry` CMake target exports

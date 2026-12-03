@@ -573,6 +573,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         chain = feat_struct;
         return true;
     };
+    VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT aroa = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+    const bool x_roa = add_ext(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &aroa) ||
+                       add_ext(VK_ARM_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &aroa);
     const bool x_fsi = add_ext(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, &afsi);
     const bool x_dcc = add_ext(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, &adcc);
     const bool x_dce = add_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, &adce);
@@ -643,6 +647,9 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.descriptor_indexing = a12.descriptorIndexing && a12.shaderSampledImageArrayNonUniformIndexing;
     features_.host_query_reset = a12.hostQueryReset;
     features_.fragment_shader_interlock = x_fsi && afsi.fragmentShaderPixelInterlock;
+    features_.fragment_shader_sample_interlock = x_fsi && afsi.fragmentShaderSampleInterlock;
+    features_.fragment_shader_shading_rate_interlock = x_fsi && afsi.fragmentShaderShadingRateInterlock;
+    features_.raster_order_color_attachment_access = x_roa && aroa.rasterizationOrderColorAttachmentAccess;
     features_.depth_clip_control = x_dcc && adcc.depthClipControl;
     features_.depth_clip_enable = x_dce && adce.depthClipEnable;
     features_.custom_border_color = x_cbc && acbc.customBorderColors && acbc.customBorderColorWithoutFormat;

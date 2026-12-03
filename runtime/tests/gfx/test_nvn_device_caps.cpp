@@ -58,6 +58,10 @@ NXTEST(enabled_features_and_verified_format_providers_only) {
     CHECK(caps[NVN_DEVICE_INFO_MAX_PATCH_SIZE] == 0);
     CHECK(caps[NVN_DEVICE_INFO_TRANSFORM_FEEDBACK_BUFFER_BINDINGS] == 0);
     CHECK(caps[NVN_DEVICE_INFO_SUPPORTS_ASTC_FORMATS] == 0);
+    features.raster_order_color_attachment_access = true;
+    features.fragment_shader_sample_interlock = features.fragment_shader_shading_rate_interlock = true;
+    caps = make_device_info_caps(features, limits, extended, false, false);
+    CHECK(caps[NVN_DEVICE_INFO_SUPPORTS_FRAGMENT_SHADER_INTERLOCK] == 0);
     features.sampler_anisotropy = features.multi_viewport = features.tessellation_shader = true;
     features.transform_feedback = features.fragment_shader_interlock = true;
     caps = make_device_info_caps(features, limits, extended, true, true);

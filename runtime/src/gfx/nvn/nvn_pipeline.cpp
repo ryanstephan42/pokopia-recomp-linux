@@ -18,6 +18,7 @@
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
+#include "nxrt/fragment_ordering.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_spirv_patch.h"
 #include "extras/hdr_nvn.h"
@@ -175,6 +176,11 @@ uint64_t GraphicsKey::hash() const {
 // A module for SPIR-V words. The translator declares OpCapability Float64 in every module although no module uses a 64-bit float;
 // devices without shaderFloat64 (Intel iGPUs) reject that, so the capability is dropped when no OpTypeFloat 64 exists.
 static VkShaderModule create_module(const std::vector<uint32_t>& words, const char* what) {
+    std::string ordering_error;
+    if (!gfx::validate_spirv_interlock(words, device().features(), ordering_error)) {
+        NXLOG_E(kTag, "shader refused before module creation for %s: %s", what, ordering_error.c_str());
+        return VK_NULL_HANDLE;
+    }
     std::vector<uint32_t> fixed;
     const std::vector<uint32_t>* code = &words;
     {

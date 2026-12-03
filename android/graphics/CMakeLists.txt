@@ -29,6 +29,7 @@ add_library(nxrt_android_graphics STATIC
   "${runtime}/src/diag/ftrace.cpp"
   "${runtime}/src/diag/gauge.cpp"
   "${runtime}/src/gfx/vk_device.cpp"
+  "${runtime}/src/gfx/fragment_ordering.cpp"
   "${runtime}/src/gfx/vk_renderer.cpp"
   "${runtime}/src/gfx/vma_impl.cpp"
   "${runtime}/src/gfx/frame_limiter.cpp"
@@ -85,6 +86,25 @@ if(ANDROID)
   target_link_libraries(pokopia_graphics PRIVATE nxrt_android_window_handoff nxrt_android_telemetry)
   target_link_options(pokopia_graphics PRIVATE "-Wl,--no-undefined" "-Wl,-z,max-page-size=16384")
 else()
+  foreach(shader ordering.vert ordering_color.frag ordering_storage.frag ordering_unordered.frag)
+    string(REPLACE "." "_" symbol "${shader}")
+    set(ordering_source "${shader}")
+    set(ordering_defines "")
+    if(shader STREQUAL "ordering_unordered.frag")
+      set(ordering_source ordering_storage.frag)
+      set(ordering_defines -DNO_INTERLOCK=1)
+    endif()
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h"
+      COMMAND glslangValidator -V --target-env vulkan1.1 --vn "${symbol}"
+        ${ordering_defines}
+        "-I${CMAKE_CURRENT_LIST_DIR}/fixtures"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h" "${CMAKE_CURRENT_LIST_DIR}/fixtures/${ordering_source}"
+      DEPENDS "fixtures/${ordering_source}" fixtures/ordering_operation.glsl VERBATIM)
+    list(APPEND ordering_headers "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h")
+  endforeach()
+  add_executable(pokopia_fragment_ordering_probe EXCLUDE_FROM_ALL ordering_probe.cpp ${ordering_headers})
+  target_include_directories(pokopia_fragment_ordering_probe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(pokopia_fragment_ordering_probe PRIVATE nxrt_android_graphics)
   add_executable(pokopia_graphics_probe probe.cpp)
   target_link_libraries(pokopia_graphics_probe PRIVATE nxrt_android_graphics)
   add_executable(pokopia_texture_codec_tests texture_codec_tests.cpp)
