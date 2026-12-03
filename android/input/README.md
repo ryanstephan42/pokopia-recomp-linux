@@ -31,7 +31,7 @@ implementation. Eight external gamepads occupy player slots 1–8, presenting
 
 | Feature | Status |
 |---|---|
-| Standard Android/Xbox gamepad keys, sticks, triggers, d-pad; hotplug | Implemented, synthetic native/service tests only |
+| Standard Android/Xbox gamepad keys, sticks, triggers, d-pad; hotplug | Implemented; synthetic native/service and real Android-framework tests |
 | Physical gamepad / Bluetooth / USB input | **Not device-tested** |
 | Rumble / HD rumble / trigger haptics | Explicit IPC failure; no Android vibration sink, device list or claimed vibration hardware |
 | Gyro / accelerometer / sensor fusion | Explicit IPC failure, including acquisition/configuration/readings; six-axis rings have connected attribute **clear** |
@@ -136,6 +136,11 @@ touch, ARM64 execution or gameplay. Build with the NDK command above using
 `-DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-29` and build directory
 `android/build/input-x86_64`. The bounded combined runner and transport
 requirements are documented in [the audio component](../audio/README.md#verified-emulator-execution).
+
+The separate opt-in [framework proof](framework/README.md) drives Android's
+built-in uinput tool through actual InputDevice discovery, Activity event
+delivery, the production Java/JNI bridge and production HID shared memory.
+It is not a native injection shortcut or a physical-controller claim.
 
 ## Public ABI references
 
