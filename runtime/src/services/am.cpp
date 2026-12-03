@@ -48,6 +48,7 @@ using ServicePtr = std::shared_ptr<Service>;
 constexpr uint32_t kMsgFocusStateChanged = 15;
 #ifndef _WIN32
 constexpr uint32_t kMsgResume = 16;
+constexpr uint32_t kMsgGraphicsScaleChanged = 300;
 #endif
 constexpr uint32_t kMsgOperationModeChanged = 30;
 constexpr uint32_t kMsgPerformanceModeChanged = 31;
@@ -110,6 +111,8 @@ struct AmState {
     std::array<uint32_t, 2> performance_config{0x00020003, 0x00020004};
     bool cpu_overclock_enabled = false;
     ServiceEvent resolution_event{false};
+    uint32_t graphics_scale = 10;
+    bool graphics_scale_notify = false;
 #endif
     bool operation_notify = false;                     // SetOperationModeChangedNotification
     bool performance_notify = false;                   // SetPerformanceModeChangedNotification
@@ -139,6 +142,9 @@ AmState fresh_state() {
 #ifndef _WIN32
     s.focus = kFocusOutOfFocus;
     s.tick_base_ns = lifecycle::suspended_ns();
+    const auto scale = nxrt::config_get_int("am", "graphics_scale", 10);
+    s.graphics_scale = scale == 10 || scale == 20 || scale == 30 ? static_cast<uint32_t>(scale) : 0;
+    if (!s.graphics_scale) NXLOG_E("am", "graphics_scale must be 10, 20 or 30; parameter queries will fail");
 #endif
     s.docked = profile().docked;
     s.msgs.push_back(kMsgFocusStateChanged);
@@ -540,8 +546,8 @@ ServicePtr make_common_state_getter() {
         s.add_cmd(67, "CancelCpuBoostMode", ignored("CancelCpuBoostMode"));
 #ifndef _WIN32
         s.add_cmd(66, "SetCpuBoostMode", [](Request& req, Response&) -> uint32_t {
-            if (req.in_size < 4 || req.arg<uint32_t>(0) > 1) {
-                NXLOG_W("am", "SetCpuBoostMode: expected application boost mode 0 or 1");
+            if (req.in_size < 4 || req.arg<uint32_t>(0) > 2) {
+                NXLOG_W("am", "SetCpuBoostMode: expected boost mode 0, 1 or 2");
                 return kernel::kInvalidCombination;
             }
             return amctl::set_cpu_boost_mode(req.arg<uint32_t>(0));
@@ -1751,6 +1757,7 @@ ServicePtr make_application_proxy() {
             // (10, 20 or 30) picks another answer.
             rsp.push_object(make_iface("IGraphicsScalingParametersFunctions", [](Service& g) {
                 g.add_cmd(10, "GetGraphicsScalingParameters", [](Request&, Response& r) -> uint32_t {
+#ifdef _WIN32
                     static const uint32_t answer = [] {
                         const int64_t v = nxrt::config_get_int("am", "graphics_scale", 10);
                         return (v == 20 || v == 30) ? static_cast<uint32_t>(v) : 10u;
@@ -1758,13 +1765,27 @@ ServicePtr make_application_proxy() {
                     r.push<uint32_t>(answer);
                     r.push<uint32_t>(0);
                     r.push<uint64_t>(0);
+#else
+                    std::lock_guard lock(mu());
+                    if (!st().graphics_scale) return kernel::kInvalidCombination;
+                    r.push<uint32_t>(st().graphics_scale);
+                    r.push<uint32_t>(0);
+                    r.push<uint32_t>(0);
+#endif
                     return 0;
                 });
 #ifdef _WIN32
                 g.add_cmd(1050, "SetGraphicsScalingNotification (S2)", [](Request&, Response&) -> uint32_t { return 0; });
 #else
-                g.add_cmd(1050, "SetGraphicsScalingNotification (S2)",
-                          ignored("SetGraphicsScalingNotification: no guest graphics-scale event producer"));
+                g.add_cmd(1050, "SetGraphicsScaleChangedNotificationEnabled", [](Request& req, Response&) -> uint32_t {
+                    if (req.in_size < 1 || req.arg<uint8_t>(0) > 1) {
+                        NXLOG_W("am", "SetGraphicsScaleChangedNotificationEnabled: invalid Boolean input");
+                        return kernel::kInvalidCombination;
+                    }
+                    std::lock_guard lock(mu());
+                    st().graphics_scale_notify = req.arg<uint8_t>(0) != 0;
+                    return 0;
+                });
 #endif
             }));
             return 0;
@@ -1941,6 +1962,17 @@ void set_gpu_error_event_provider(GpuErrorEventProvider provider) {
         std::lock_guard lock(gpu_error_provider().mutex);
         old = std::exchange(gpu_error_provider().provider, std::move(provider));
     }
+}
+uint32_t set_graphics_scale(uint32_t scale) {
+    if (scale != 10 && scale != 20 && scale != 30) {
+        NXLOG_W("am", "set_graphics_scale: invalid virtual quality policy");
+        return kernel::kInvalidCombination;
+    }
+    std::lock_guard lock(mu());
+    if (st().graphics_scale == scale) return 0;
+    st().graphics_scale = scale;
+    if (st().graphics_scale_notify) queue_message(kMsgGraphicsScaleChanged);
+    return 0;
 }
 PerformanceSnapshot performance_snapshot() {
     std::lock_guard guard(mu());

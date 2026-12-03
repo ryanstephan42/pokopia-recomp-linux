@@ -952,10 +952,13 @@ NXTEST(posix_performance_requests_are_shared_observable_and_restore_base_profile
     CHECK_EQ(value(a.system, 7), 0x9222000au);
     CHECK_EQ(value(a.session, 1, pack(uint32_t{0})), 0x9222000au);
     CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x92220009u);
+    success(a.common, 66, pack(uint32_t{2}));
+    CHECK_EQ(value(a.common, 91), 0x9222000cu);
+    CHECK_EQ(value(a.system, 7), 0x9222000cu);
     success(a.system, 6, pack(uint32_t{2}));
     CHECK_EQ(value(a.common, 91), 0x9222000cu);
     CHECK_EQ(value(a.session, 1, pack(uint32_t{1})), 0x9222000bu);
-    CHECK_EQ(result_of(a.call(a.common, 66, pack(uint32_t{2}))), nxrt::kernel::kInvalidCombination);
+    CHECK_EQ(result_of(a.call(a.common, 66, pack(uint32_t{3}))), nxrt::kernel::kInvalidCombination);
     const auto common = nxrt::kernel::handle_as<nxrt::ipc::KSession>(a.common);
     REQUIRE(common && common->svc);
     Request truncated;
@@ -1156,6 +1159,46 @@ NXTEST(posix_gpu_error_event_requires_a_source_and_retains_its_own_fault_state) 
     CHECK_EQ(nxrt::kernel::handle_count(), before_failure);
 }
 
+NXTEST(posix_graphics_scale_subscription_tracks_real_virtual_policy_transitions) {
+    AppletWire a;
+    const auto scaling = a.sub(a.proxy, 60);
+    auto query = [&] { return at32(a.call(scaling, 10).msg.raw, 16); };
+    REQUIRE(nxrt::services::amctl::set_graphics_scale(10) == 0);
+    a.messages();
+    CHECK_EQ(result_of(a.call(scaling, 1050, pack(uint8_t{1}))), 0u);
+    CHECK(a.messages().empty());
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(20), 0u);
+    CHECK_EQ(query(), 20u);
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(20), 0u);
+    const auto changed = a.messages();
+    REQUIRE(changed.size() == 1);
+    CHECK_EQ(changed[0], 300u);
+    CHECK_EQ(result_of(a.call(scaling, 1050, pack(uint8_t{0}))), 0u);
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(30), 0u);
+    CHECK_EQ(query(), 30u);
+    CHECK(a.messages().empty());
+    CHECK_EQ(result_of(a.call(scaling, 1050, pack(uint8_t{1}))), 0u);
+    CHECK_EQ(result_of(a.call(scaling, 1050, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(11), nxrt::kernel::kInvalidCombination);
+    CHECK_EQ(query(), 30u);
+    CHECK(a.messages().empty());
+    const auto session = nxrt::kernel::handle_as<nxrt::ipc::KSession>(scaling);
+    REQUIRE(session && session->svc);
+    Request req;
+    req.cmd = 1050;
+    Response rsp;
+    CHECK_EQ(session->svc->handle(req, rsp), nxrt::kernel::kInvalidCombination);
+    req.cmd = 10;
+    CHECK_EQ(session->svc->handle(req, rsp), 0u);
+    CHECK_EQ(rsp.out.size(), size_t{12});
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(10), 0u);
+    REQUIRE(a.messages().size() == 1);
+    nxrt::services::am_reset();
+    a.messages();
+    CHECK_EQ(nxrt::services::amctl::set_graphics_scale(20), 0u);
+    CHECK(a.messages().empty());
+}
+
 NXTEST(posix_capture_sharing_only_accepts_idempotent_disable) {
     AppletWire a;
     const auto session = nxrt::kernel::handle_as<nxrt::ipc::KSession>(a.self);
@@ -1181,7 +1224,6 @@ NXTEST(posix_capture_sharing_only_accepts_idempotent_disable) {
 
 NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_changes) {
     AppletWire a;
-    const auto scaling = a.sub(a.proxy, 60);
     const auto count = nxrt::kernel::handle_count();
     auto refused = [&](uint32_t h, uint32_t command, const std::vector<uint8_t>& args = {}) {
         const auto reply = a.call(h, command, args);
@@ -1197,7 +1239,6 @@ NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_cha
         refused(a.functions, command);
     for (uint32_t command : {1u, 2u, 3u, 4u, 5u}) refused(a.system, command);
     refused(a.system, 1, pack(uint32_t{1}));
-    refused(scaling, 1050);
     refused(a.self, 10, pack(uint32_t{1}));
     refused(a.self, 62, pack(uint32_t{1}));
     refused(a.self, 68, pack(uint8_t{1}));

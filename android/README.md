@@ -61,8 +61,9 @@ Ordinary Activity recreation/destruction is not treated as an exit request.
 Android force-stop and low-memory kills remain non-interceptable.
 
 POSIX AM and opt-in `register_power_service()` share requested performance
-state. AM CPU boost accepts Normal/FastLoad (0/1); APM system control also
-accepts Type2 (2). FastLoad selects virtual docked/handheld configurations
+state. AM and APM CPU boost accept Normal/FastLoad/Type2 (0/1/2). The current
+SDK's OE mode1 translates to application boost2, unlike the older libnx
+AM0/1-only note; rejecting2 caused a genuine SDK abort. FastLoad selects virtual docked/handheld configurations
 `0x92220009`/`0x9222000a`, Type2 selects `0x9222000b`/`0x9222000c`, and cancel
 restores the retained per-mode base profiles. AM current-configuration and
 APM per-mode/current getters use the same effective state. Mode, profile and
@@ -99,6 +100,14 @@ screen-sharing audio and stream-play mirroring audio. None of those producers
 exists in this backend. Enabling or malformed input fails by name; command2402
 remains unsupported because its two-Boolean wire shape does not establish
 its meaning. The initial capture/sharing queries remain disabled consistently.
+
+Graphics-scale notification command1050 retains a validated Boolean
+subscription. The embedding's `amctl::set_graphics_scale(10/20/30)` changes
+the virtual quality policy, updates the shared command10 getter and queues
+the evidenced applet message300 only on an actual subscribed transition.
+The response contains the client's 12-byte parameter shape; the two legacy
+trailing zero words are retained, not newly assigned undocumented meanings.
+This does not resize Android surfaces or claim physical GPU scaling control.
 
 The embedding can bind AM `GetGpuErrorDetectedSystemEvent` to the real Vulkan
 Device-loss producer using `android/graphics/gpu_error_events.h`. Acquisitions

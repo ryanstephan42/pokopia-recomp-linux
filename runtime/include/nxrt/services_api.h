@@ -35,6 +35,8 @@ bool in_focus();
 // event handle; failure must not allocate one. Empty unbinds; AM reset unbinds.
 using GpuErrorEventProvider = std::function<uint32_t(uint32_t*)>;
 void set_gpu_error_event_provider(GpuErrorEventProvider provider);
+// Virtual quality policy (10/20/30), read by the guest; not a host-resolution change.
+uint32_t set_graphics_scale(uint32_t scale);
 // Requested virtual performance profiles only; never measured Android clock rates.
 struct PerformanceSnapshot {
     uint32_t mode, cpu_boost_mode;
