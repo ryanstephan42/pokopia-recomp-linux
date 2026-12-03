@@ -27,7 +27,8 @@ The package is `org.pokopia.saveproof`, min API 29, target API 35,
 with no permissions or backup enabled.
 
 The Activity resolves Android's framework-owned files-directory alias before
-appending `synthetic-save-proof`, then passes that fixed path to native code on
+appending `synthetic-save-proof` (or `synthetic-save-self-test` for the
+destructive synthetic self-test), then passes that fixed path to native code on
 a background worker. The proof root itself is not canonicalized: a symlink there
 still fails native validation. Intents may select a proof stage, not a path or
 save source. The root must remain owner-private; existing permissive or
@@ -45,23 +46,31 @@ python android/save/run_proof.py \
 ```
 
 The runner refuses phones/non-x86_64 targets. It installs only this proof APK,
-then verifies three fresh process IDs:
+then verifies four fresh process IDs:
 
-1. `seed`: write and commit deterministic synthetic data through real IPC.
-2. `uncommitted`: reopen the committed data, modify without committing, and
+1. `self-test`: malformed guest buffers and wire contracts in its separate root.
+2. `seed`: write and commit deterministic synthetic data through real IPC.
+3. `uncommitted`: reopen the committed data, modify without committing, and
    keep the staged state alive until the runner actually terminates the process.
-3. `verify`: reopen in a new process and require the original committed data,
+4. `verify`: reopen in a new process and require the original committed data,
    not the terminated process's staged changes.
 
 It saves per-stage logs and force-stops only `org.pokopia.saveproof` afterward.
+Use `--self-test-only` for just the first stage without touching the persistence
+fixture. Self-test rejects unowned, inaccessible, decommitted, read-only output
+and cross-page buffers through actual IPC. Failed accesses must not resize or
+change files, write an accessible prefix, or advance directory cursors;
+read-only readable input remains valid.
 This tests component persistence and transaction boundaries, not real save
 import, actual guest save use, game boot or gameplay.
 
 ## Verified scope and limits
 
-The owned API 34 x86_64 emulator passed all three stages in distinct processes
+The earlier owned API 34 x86_64 emulator run passed the three persistence stages in distinct processes
 (`2139`, `2420`, `2701`): committed data survived actual process termination,
-and the uncommitted process's changes did not. The native host suite separately
+and the uncommitted process's changes did not. The checked-buffer follow-up
+separately passed the actual Android self-test in PID `2427`, using its new
+isolated root. The native host suite separately
 passed real SIGKILL/restart, exclusive locking, failed-commit preservation,
 wire/open-mode/size/tree cases and unsafe/corrupt-state rejection. Expected
 negative cases emit explicit failures rather than success-shaped defaults.

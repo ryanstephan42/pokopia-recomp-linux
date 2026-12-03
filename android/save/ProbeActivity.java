@@ -29,7 +29,8 @@ public final class ProbeActivity extends Activity {
                         && !stage.equals("self-test"))
                     throw new IllegalArgumentException("Unknown synthetic proof stage");
                 // Resolve Android's framework-owned /data/user/0 alias, not the proof root itself.
-                String directory = new File(appFiles.getCanonicalFile(), "synthetic-save-proof").getAbsolutePath();
+                String leaf = stage.equals("self-test") ? "synthetic-save-self-test" : "synthetic-save-proof";
+                String directory = new File(appFiles.getCanonicalFile(), leaf).getAbsolutePath();
                 String result = nativeRun(directory, stage);
                 if (result == null || !result.startsWith("PASS"))
                     throw new IllegalStateException("Native storage proof did not confirm success: " + result);

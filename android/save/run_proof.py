@@ -12,6 +12,8 @@ parser.add_argument("--sdk", type=Path, required=True)
 parser.add_argument("--serial", required=True)
 parser.add_argument("--adb-port", type=int, required=True)
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--self-test-only", action="store_true",
+                    help="run only owned-buffer/wire checks in the separate fixed self-test root")
 args = parser.parse_args()
 if not re.fullmatch(r"emulator-\d+", args.serial) or not 1 <= args.adb_port <= 65535 or args.adb_port == 5037:
     raise SystemExit("explicit emulator and dedicated non-default ADB port required")
@@ -56,7 +58,8 @@ apk = Path(__file__).resolve().parents[2] / "android/build/synthetic-save-x86_64
 command("install", "-r", str(apk))
 previous = None
 try:
-    for stage in ("seed", "uncommitted", "verify"):
+    stages = ("self-test",) if args.self_test_only else ("self-test", "seed", "uncommitted", "verify")
+    for stage in stages:
         stop()
         command("shell", "am", "start", "-W", "-n", activity, "--es", "stage", stage)
         current = pid()
@@ -78,7 +81,10 @@ try:
         else:
             raise RuntimeError("no successful synthetic save proof for " + stage + ": " + text)
         print(f"PASS: synthetic {stage} in fresh PID {current}", flush=True)
-    print("PASS: committed app-private synthetic data survives process death; uncommitted changes do not; real saves remain disabled",
-          flush=True)
+    if args.self_test_only:
+        print("PASS: owned-buffer/wire checks in isolated synthetic self-test root; real saves remain disabled", flush=True)
+    else:
+        print("PASS: owned-buffer/wire checks; committed synthetic data survives process death and staged changes do not; "
+              "real saves remain disabled", flush=True)
 finally:
     stop()

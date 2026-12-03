@@ -36,6 +36,17 @@ returns TargetLocked. Listings are snapshots, not live iterators.
 IFile Flush/WriteOption flush do not publish staged memory: only filesystem
 Commit is the save transaction durability boundary.
 
+Guest path and write inputs are copied into bounded host staging through
+`mem::copy_from_guest`; file and directory outputs use `mem::copy_to_guest`.
+Each helper validates the whole copied range's owned-page permissions while
+excluding concurrent protection/unmap changes. Rejected input cannot grow or
+modify a file. Rejected output cannot write an accessible prefix or consume
+directory entries. Readable read-only input is accepted; output requires writable
+pages. No guest-buffer pointer escapes a checked copy. The implementation is
+POSIX-only and excluded from the Windows recursive source glob by `_WIN32`.
+Commit inspection errors and registration failures are logged explicitly,
+including registration calls without an error-output string.
+
 ## Publication and explicit limitations
 
 Commit serializes a bounded version-1 synthetic bundle: 16-byte magic/version,
@@ -74,7 +85,8 @@ IFile/IDirectory handles with production allocated guest buffers. `seed`
 commits known bytes; `uncommitted` validates then modifies bytes and retains
 live staged handles until actual process termination; `verify` checks the old
 committed bytes and absence of the uncommitted directory. `self-test` exercises
-focused wire modes, positioned reads/writes, bounds, live handles, rename,
+focused malformed-buffer permissions/cross-page rejection with unchanged
+file data, output sentinels and directory cursors, plus wire modes, positioned reads/writes, bounds, live handles, rename,
 deletion, listing and capacity. The host runner additionally SIGKILLs the
 live uncommitted process, tests process exclusion, forces a real write failure
 using RLIMIT_FSIZE (including preservation of an existing committed bundle),

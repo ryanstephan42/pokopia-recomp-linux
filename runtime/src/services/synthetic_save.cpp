@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef _WIN32
 #include "nxrt/synthetic_save.h"
+#include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "services_internal.h"
 #include "fs_volume.h"
 #include <algorithm>
@@ -211,7 +214,12 @@ struct Store {
     }
     uint32_t commit() {
         if (poisoned) return rc::kGenericFailure;
-        try { inspect(); } catch (...) { return rc::kGenericFailure; }
+        try {
+            inspect();
+        } catch (const std::runtime_error& error) {
+            NXLOG_E("fs.synthetic", "commit validation failed: %s", error.what());
+            return rc::kGenericFailure;
+        }
         std::vector<uint8_t> bytes(magic.begin(), magic.end());
         put(bytes, tree.size() - 1, 4);
         for (const auto& [path, node] : tree) {
@@ -339,8 +347,14 @@ public:
 bool path_arg(Request& req, size_t index, std::string& path) {
     const auto b = req.in_buf(index);
     if (!b.addr || !b.size) return false;
-    const auto* p = reinterpret_cast<const char*>(uintptr_t(b.addr));
-    const auto* end = static_cast<const char*>(std::memchr(p, 0, std::min<uint64_t>(b.size, max_path + 1)));
+    std::array<char, max_path + 1> bytes;
+    const auto count = std::min<uint64_t>(b.size, bytes.size());
+    if (!mem::copy_from_guest(b.addr, bytes.data(), count)) {
+        NXLOG_W("fs.synthetic", "path input is not owned readable guest memory");
+        return false;
+    }
+    const auto* p = bytes.data();
+    const auto* end = static_cast<const char*>(std::memchr(p, 0, count));
     if (!end) return false;
     path.assign(p, end);
     return valid_path(path);
@@ -352,17 +366,30 @@ std::shared_ptr<Service> file_service(std::shared_ptr<fs::VFile> file) {
             const auto b = req.out_buf(0);
             const auto size = req.arg<uint64_t>(16);
             if ((!b.addr && size) || b.size < size) return rc::kInvalidArgument;
+            if (size > capacity) return rc::kOutOfRange;
+            std::vector<uint8_t> bytes(size);
             uint64_t got = 0;
-            const auto result = file->read(req.arg<int64_t>(8), reinterpret_cast<void*>(uintptr_t(b.addr)), size, &got);
-            if (!result) rsp.push(got);
-            return result;
+            const auto result = file->read(req.arg<int64_t>(8), bytes.data(), size, &got);
+            if (result) return result;
+            if (got && !mem::copy_to_guest(b.addr, bytes.data(), got)) {
+                NXLOG_W("fs.synthetic", "file output is not owned writable guest memory");
+                return rc::kInvalidArgument;
+            }
+            rsp.push(got);
+            return 0;
         });
         s.add_cmd(1, "Write", [file](Request& req, Response&) -> uint32_t {
             if (req.in_size < 24 || (req.arg<uint32_t>(0) & ~1u)) return rc::kInvalidArgument;
             const auto b = req.in_buf(0);
             const auto size = req.arg<uint64_t>(16);
             if ((!b.addr && size) || b.size < size) return rc::kInvalidArgument;
-            const auto result = file->write(req.arg<int64_t>(8), reinterpret_cast<void*>(uintptr_t(b.addr)), size);
+            if (size > capacity) return rc::kOutOfRange;
+            std::vector<uint8_t> bytes(size);
+            if (size && !mem::copy_from_guest(b.addr, bytes.data(), size)) {
+                NXLOG_W("fs.synthetic", "file input is not owned readable guest memory");
+                return rc::kInvalidArgument;
+            }
+            const auto result = file->write(req.arg<int64_t>(8), bytes.data(), size);
             return result ? result : ((req.arg<uint32_t>(0) & 1) ? file->flush() : 0);
         });
         s.add_cmd(2, "Flush", [file](Request&, Response&) { return file->flush(); });
@@ -386,16 +413,21 @@ std::shared_ptr<Service> directory_service(std::vector<fs::DirItem> items) {
             std::lock_guard guard(*mu);
             const auto b = req.out_buf(0);
             if (!b.addr && b.size) return rc::kInvalidArgument;
-            size_t n = 0;
-            while (n < b.size / 0x310 && *pos < list->size()) {
-                auto* out = reinterpret_cast<uint8_t*>(uintptr_t(b.addr)) + n * 0x310;
-                const auto& item = (*list)[(*pos)++];
+            const size_t n = std::min<uint64_t>(b.size / 0x310, list->size() - *pos);
+            std::vector<uint8_t> bytes(n * 0x310);
+            for (size_t i = 0; i < n; ++i) {
+                auto* out = bytes.data() + i * 0x310;
+                const auto& item = (*list)[*pos + i];
                 std::memset(out, 0, 0x310);
                 std::memcpy(out, item.name.data(), item.name.size());
                 out[0x304] = item.is_dir ? 0 : 1;
                 std::memcpy(out + 0x308, &item.size, 8);
-                ++n;
             }
+            if (n && !mem::copy_to_guest(b.addr, bytes.data(), bytes.size())) {
+                NXLOG_W("fs.synthetic", "directory output is not owned writable guest memory");
+                return rc::kInvalidArgument;
+            }
+            *pos += n;
             rsp.push<int64_t>(n);
             return 0;
         });
@@ -470,8 +502,10 @@ bool register_synthetic_save_service(const std::string& directory, std::string* 
         if (error) error->clear();
         return true;
     } catch (const std::exception& e) {
+        NXLOG_E("fs.synthetic", "registration failed: %s", e.what());
         if (error) *error = e.what();
         return false;
     }
 }
 } // namespace nxrt::services
+#endif

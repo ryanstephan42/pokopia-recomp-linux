@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <stdexcept>
+#include <unistd.h>
 
 namespace nxrt::android_save_proof {
 namespace {
@@ -53,7 +55,7 @@ struct Client {
     hipc::Message call(uint32_t handle, uint32_t command,
         std::initializer_list<uint64_t> arguments = {}, const std::string& path = {},
         const std::string& to = {}, const std::string& input = {}, size_t output = 0,
-        uint32_t expected = 0) {
+        uint32_t expected = 0, const std::function<void(hipc::Message&)>& alter = {}) {
         hipc::Message request, reply;
         request.type = 4;
         request.raw.resize(16 + arguments.size() * 8);
@@ -75,6 +77,7 @@ struct Client {
         if (!input.empty()) send(0x2000, input, false);
         require(output <= 0x8000, "output fixture bound");
         if (output) request.recv.push_back({reinterpret_cast<uintptr_t>(buffers + 0x4000), output, 0});
+        if (alter) alter(request);
         alignas(16) std::array<uint32_t, 128> words{};
         std::string error;
         require(hipc::build(request, words.data(), words.size(), &error) != 0, "build HIPC " + error);
@@ -108,9 +111,70 @@ constexpr const char* payload = "NXRT synthetic save v1: owned deterministic byt
 // Deliberately retained: the uncommitted stage must leave live staged state until
 // the caller actually terminates this process, not merely closes an interface.
 std::unique_ptr<Client> live;
+void bad_buffer_cases(Client& c) {
+    const auto host_page = sysconf(_SC_PAGESIZE);
+    require(host_page >= static_cast<long>(mem::kPage), "host page size");
+    const auto page = static_cast<uint64_t>(host_page);
+    const auto region = mem::alloc_kernel(page * 3, page);
+    require(region != 0, "bad-buffer owned pages");
+    auto* bytes = reinterpret_cast<uint8_t*>(region);
+    std::memset(bytes, 0x5a, page * 3);
+    require(mem::protect(region + page, page, mem::Prot::None), "protect unreadable page");
+    require(mem::decommit(region + page * 2, page), "decommit buffer page");
+    const auto input_at = [](uint64_t address, uint64_t size) {
+        return [=](hipc::Message& request) { request.send.at(0) = {address, size, 0}; };
+    };
+    const auto output_at = [](uint64_t address, uint64_t size) {
+        return [=](hipc::Message& request) { request.recv.at(0) = {address, size, 0}; };
+    };
+
+    for (const auto address : {uint64_t{1}, region + page, region + page * 2, region + page - 2})
+        c.call(c.server, 2, {}, "/bad-buffer", {}, {}, 0, rc::kInvalidArgument, input_at(address, 12));
+    c.call(c.server, 7, {}, "/bad-buffer", {}, {}, 0, rc::kPathNotFound);
+    std::memcpy(bytes, "/buffers", 9);
+    require(mem::protect(region, page, mem::Prot::R), "protect readable path");
+    c.call(c.server, 2, {}, "/ignored", {}, {}, 0, 0, input_at(region, 9));
+    require(mem::protect(region, page, mem::Prot::RW), "restore path page");
+
+    c.call(c.server, 0, {0, 4}, "/buffers/z");
+    const auto file = c.open("/buffers/z", 7);
+    std::memcpy(bytes, "base", 4);
+    require(mem::protect(region, page, mem::Prot::R), "protect readable input");
+    c.call(file, 1, {0, 0, 4}, {}, {}, "xxxx", 0, 0, input_at(region, 4));
+    c.call(file, 0, {0, 0, 4}, {}, {}, {}, 4, rc::kInvalidArgument, output_at(region, 4));
+    require(!std::memcmp(bytes, "base", 4), "failed read changed read-only output");
+    require(mem::protect(region, page, mem::Prot::RW), "restore output page");
+
+    for (const auto address : {uint64_t{1}, region + page, region + page * 2, region + page - 2}) {
+        c.call(file, 1, {0, 4, 4}, {}, {}, "xxxx", 0, rc::kInvalidArgument, input_at(address, 4));
+        c.call(file, 0, {0, 0, 4}, {}, {}, {}, 4, rc::kInvalidArgument, output_at(address, 4));
+        c.check(file, "base");
+    }
+    require(bytes[page - 2] == 0x5a && bytes[page - 1] == 0x5a, "failed cross-page read wrote a prefix");
+
+    c.call(c.server, 0, {0, 0}, "/buffers/a");
+    c.call(c.server, 0, {0, 0}, "/buffers/b");
+    const auto dir = c.call(c.server, 9, {3}, "/buffers").move.at(0);
+    c.call(dir, 0, {}, {}, {}, {}, 0x310, rc::kInvalidArgument, output_at(1, 0x310));
+    require(mem::protect(region, page, mem::Prot::R), "protect directory output");
+    c.call(dir, 0, {}, {}, {}, {}, 0x310, rc::kInvalidArgument, output_at(region, 0x310));
+    require(mem::protect(region, page, mem::Prot::RW), "restore directory output");
+    const auto output = region + page - 0x310;
+    std::memset(reinterpret_cast<void*>(output), 0x5a, 0x310);
+    c.call(dir, 0, {}, {}, {}, {}, 0x620, rc::kInvalidArgument, output_at(output, 0x620));
+    require(std::all_of(bytes + page - 0x310, bytes + page, [](uint8_t v) { return v == 0x5a; }),
+            "failed directory read wrote a prefix");
+    require(get<int64_t>(c.call(dir, 0, {}, {}, {}, {}, 0x620)) == 2, "failed directory read advanced cursor");
+    require(std::string(reinterpret_cast<char*>(c.buffers + 0x4000)) == "a"
+        && std::string(reinterpret_cast<char*>(c.buffers + 0x4310)) == "b", "directory cursor lost entries");
+    c.close(dir);
+    c.close(file);
+    c.call(c.server, 4, {}, "/buffers");
+}
 void core_cases(Client& c) {
     const auto fs = c.server;
     c.call(fs, 13, {}, "/");
+    bad_buffer_cases(c);
     c.call(fs, 2, {}, "/checks");
     c.call(fs, 0, {0, 4}, "/checks/a");
     auto rw = c.open("/checks/a", 3);
@@ -167,8 +231,10 @@ std::string run(const std::string& directory, const std::string& stage) {
     log_init(logging);
     auto c = std::make_unique<Client>(directory);
     if (stage == "self-test") {
+        require(!services::register_synthetic_save_service({}, nullptr), "duplicate registration with null error output");
         core_cases(*c);
-        return "PASS synthetic save self-test: production HIPC modes/bounds/tree/handles/list/capacity/commit";
+        return "PASS synthetic save self-test: production HIPC owned-buffer rejection without partial writes, "
+               "file mutation or cursor advance; modes/bounds/tree/handles/list/capacity/commit";
     }
     if (stage == "seed") {
         c->call(c->server, 2, {}, "/synthetic");
