@@ -11,6 +11,9 @@ or debug key: they can contain proprietary code/data. Put private inputs outside
 git; output defaults to ignored `android/build/private`, mode700. An in-repository
 output path must be ignored. NSO snapshots are hash-checked through open source
 descriptors and written mode600; the original inputs are never modified.
+An existing build root must be owned by the current user and deny group/other
+access. A shared/wider-permission directory is rejected before copying inputs;
+the packager never silently changes permissions on an existing directory.
 
 ## Explicit inputs
 

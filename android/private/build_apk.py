@@ -177,6 +177,15 @@ def cmake_string(value):
     return '"' + str(value) + '"'
 
 
+def prepare_build_directory(build):
+    if build.is_relative_to(ROOT):
+        run("git", "-C", ROOT, "check-ignore", "-q", "--", build / "private-output")
+    build.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = build.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("build directory must be owned by this user with no group/other access; choose a private output root")
+
+
 def generate(modules, embedding, directory):
     lines, declarations, records = [], [], []
     for module in modules:
@@ -212,9 +221,7 @@ def main():
     args = parser.parse_args()
     modules, embedding = read_manifest(args.manifest.resolve(strict=True))
     build = args.build_dir.resolve()
-    if build.is_relative_to(ROOT):
-        run("git", "-C", ROOT, "check-ignore", "-q", "--", build / "private-output")
-    build.mkdir(mode=0o700, parents=True, exist_ok=True)
+    prepare_build_directory(build)
     deps = args.gfx_sources.resolve(strict=True)
     for dependency in ("vulkan_headers", "volk", "vma", "zstd"):
         if not (deps / (dependency + "-src")).is_dir():

@@ -118,6 +118,18 @@ class ExternalInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CMake"):
             build_apk.cmake_string('/tmp/ambiguous;path')
 
+    def test_existing_shared_output_is_refused_without_changing_permissions(self):
+        private = self.root / "private-output"
+        build_apk.prepare_build_directory(private)
+        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+        shared = self.root / "shared-output"
+        shared.mkdir()
+        shared.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "no group/other access"):
+            build_apk.prepare_build_directory(shared)
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(list(shared.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
