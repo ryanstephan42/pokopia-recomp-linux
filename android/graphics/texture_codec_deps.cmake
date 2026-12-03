@@ -26,6 +26,7 @@ target_include_directories(nxrt_android_texture_codec PRIVATE
 target_include_directories(nxrt_android_texture_codec PUBLIC
   "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
 target_compile_definitions(nxrt_android_texture_codec PUBLIC NXRT_PORTABLE_TEXTURE_CODEC=1)
-# bcdec's word-oriented loads/stores intentionally alias the byte block buffers.
-target_compile_options(nxrt_android_texture_codec PRIVATE -fno-strict-aliasing)
+# bcdec aliases byte blocks and uses plain char to sign-extend BC4/BC5 endpoints.
+# Android ARM64 defaults to unsigned char; keep this contract local to the provider.
+target_compile_options(nxrt_android_texture_codec PRIVATE -fno-strict-aliasing -fsigned-char)
 target_link_libraries(nxrt_android_texture_codec PUBLIC nxrt_volk PRIVATE astcdec-none-static)

@@ -13,6 +13,8 @@
 #include <cstring>
 #include <limits>
 
+static_assert(std::numeric_limits<char>::is_signed, "bcdec signed endpoints require -fsigned-char");
+
 namespace {
 a2b_status unavailable() {
     return A2B_ERR_UNSUPPORTED;
