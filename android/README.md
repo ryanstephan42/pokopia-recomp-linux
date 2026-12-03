@@ -537,6 +537,19 @@ lists are empty, NFC/NFP have no devices, and online backup settings are
 process-local metadata, not a cloud connection. These are explicit upstream
 answers, not evidence that the underlying online/device features exist.
 
+`register_hwopus_service()` selectively exposes only the upstream `hwopus`
+manager, without other misc providers. Work-buffer queries 1/3/5/7/8/9 retain
+the upstream parameter-independent `u32 0x8000` virtual compatibility
+reservation. This is not a measured decoder requirement or validation of codec
+parameters. Supplied A/X input spans must be owned readable guest memory;
+no parameter pointer is borrowed and output descriptors are untouched.
+All POSIX decoder opens (0/2/4/6) explicitly fail with NotSupported, including
+the single-stream routes that return silent decoders on Windows. The same
+restriction applies through broad misc registration. No libopus dependency,
+successful decoding, PCM silence substitute or Android hardware codec is
+provided. Windows keeps its baseline. This is incremental manager discovery,
+not completed Opus support.
+
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
 every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
 and set `[pl] font_dir` to that directory. POSIX does not load console BFTTF
@@ -554,9 +567,8 @@ filesystem/compression work. Null nonempty or inaccessible image buffers return
 `kInvalidAddress` without creating an album directory or photo.
 
 PL's three priority arrays are validated together before any is written, under
-the memory backend's protection/unmap lock. Misc empty lists and the existing
-Opus silence fallback use checked zeroing; Opus header/TOC reads use host
-snapshots. Unowned, protected or cross-boundary accessed spans fail explicitly
+the memory backend's protection/unmap lock. Misc empty lists use checked
+zeroing. Unowned, protected or cross-boundary accessed spans fail explicitly
 without partial output. This does not serialize ordinary guest CPU stores.
 Windows and the legacy `services.h` buffer helpers are unchanged; this is a
 bounded service port, not a claim that every legacy service buffer is checked.

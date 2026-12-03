@@ -53,7 +53,7 @@ constexpr uint32_t kMiiInvalidArgument = res(126, 1);
 
 // Sizes
 constexpr uint64_t kCharInfoSize = 0x58;          // nn::mii::CharInfo (ScarletNX misc.swipc)
-constexpr uint32_t kOpusWorkBufferSize = 0x8000;  // fixed size reported by GetWorkBufferSize* (page aligned, as Switchbrew says)
+constexpr uint32_t kOpusWorkBufferSize = 0x8000;  // upstream virtual reservation, not a measured decoder requirement
 constexpr uint64_t kIrsSharedMemorySize = 0x1000; // size of the IR sensor shared memory handed out by GetIrsensorSharedMemoryHandle
 constexpr size_t kMmSlots = 16;                    // clock requests kept at once (ScarletNX misc.c keeps a fixed table too)
 
@@ -66,17 +66,6 @@ uint32_t zero_buffer(const ipc::Buffer& b) {
 #endif
     return 0;
 }
-
-#ifndef _WIN32
-bool read_prefix(const ipc::Buffer& b, void* destination, uint64_t capacity) {
-    if (!mem::is_mapped(b.addr, b.size) ||
-        !mem::copy_from_guest(b.addr, destination, std::min(b.size, capacity))) {
-        NXLOG_W("hwopus", "input is not owned readable guest memory");
-        return false;
-    }
-    return true;
-}
-#endif
 
 // A command that is accepted and ignored (logged at Debug).
 Handler accept(const char* tag, const char* what) {
@@ -225,7 +214,9 @@ std::shared_ptr<Service> make_mm() {
 // No Opus decoder on this host yet: the decoders open and "decode" to silence of the right length, so titles that need one (Mario Kart
 // World opens one at boot and aborts on a refusal) run with their Opus voices muted. The length comes from the packet's TOC byte
 // (RFC 6716 section 3.1). Input: Nintendo's 8-byte header (u32 big-endian payload size, u32 final range) then the Opus packet.
+// Windows keeps this baseline. POSIX exposes only compatibility-size queries and refuses every decoder open.
 
+#ifdef _WIN32
 // Samples per channel at `rate` of one Opus packet (0 when the header or TOC is unusable).
 uint32_t opus_packet_samples(const uint8_t* p, size_t n, uint32_t rate) {
     if (n < 1) return 0;
@@ -250,14 +241,7 @@ std::shared_ptr<Service> make_hwopus_decoder(uint32_t rate, uint32_t channels) {
         auto decode = [rate, channels](bool perf) -> Handler {
             return [rate, channels, perf](Request& req, Response& rsp) -> uint32_t {
                 const ipc::Buffer in = input_buffer_for_access(req, 0), out = output_buffer_for_access(req, 0);
-#ifdef _WIN32
                 const uint8_t* src = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(in.addr));
-#else
-                // The silence fallback reads only the header and up to two TOC bytes, not the compressed payload.
-                uint8_t prefix[10] = {};
-                if (!read_prefix(in, prefix, sizeof prefix)) return kernel::kInvalidAddress;
-                const uint8_t* src = prefix;
-#endif
                 uint32_t consumed = 0, samples = 0;
                 if (src && in.size >= 8) {
                     const uint32_t size = (uint32_t(src[0]) << 24) | (uint32_t(src[1]) << 16) | (uint32_t(src[2]) << 8) | src[3];
@@ -289,9 +273,11 @@ std::shared_ptr<Service> make_hwopus_decoder(uint32_t rate, uint32_t channels) {
         s.add_cmd(9, "DecodeInterleavedForMultiStream", decode(true));
     });
 }
+#endif
 
 std::shared_ptr<Service> make_hwopus() {
     return make_iface("IHardwareOpusDecoderManager", [](Service& s) {
+#ifdef _WIN32
         // Open*(params..., work buffer size, transfer memory): a silent decoder. Raw arguments of the old forms are
         // {s32 sample rate, s32 channels, u32 work size}; the Ex forms pass OpusParametersEx {sample rate, channels, ...} in a buffer.
         auto open = [](bool ex) -> Handler {
@@ -299,19 +285,10 @@ std::shared_ptr<Service> make_hwopus() {
                 uint32_t rate = 0, ch = 0;
                 if (ex) {
                     const ipc::Buffer b = input_buffer_for_access(req, 0);
-#ifdef _WIN32
                     if (b.addr && b.size >= 8) {
                         std::memcpy(&rate, reinterpret_cast<const void*>(static_cast<uintptr_t>(b.addr)), 4);
                         std::memcpy(&ch, reinterpret_cast<const void*>(static_cast<uintptr_t>(b.addr + 4)), 4);
                     }
-#else
-                    uint32_t parameters[2] = {};
-                    if (!read_prefix(b, parameters, sizeof parameters)) return kernel::kInvalidAddress;
-                    if (b.size >= sizeof parameters) {
-                        rate = parameters[0];
-                        ch = parameters[1];
-                    }
-#endif
                 } else {
                     rate = req.arg<uint32_t>(0);
                     ch = req.arg<uint32_t>(4);
@@ -324,11 +301,28 @@ std::shared_ptr<Service> make_hwopus() {
             };
         };
         s.add_cmd(0, "OpenHardwareOpusDecoder", open(false));
-        s.add_cmd(2, "OpenHardwareOpusDecoderForMultiStream", refuse(kNotSupported, "hwopus", "OpenHardwareOpusDecoderForMultiStream"));
         s.add_cmd(4, "OpenHardwareOpusDecoderEx", open(true));
+#else
+        s.add_cmd(0, "OpenHardwareOpusDecoder", refuse(kNotSupported, "hwopus", "OpenHardwareOpusDecoder: no real decoder"));
+        s.add_cmd(4, "OpenHardwareOpusDecoderEx", refuse(kNotSupported, "hwopus", "OpenHardwareOpusDecoderEx: no real decoder"));
+#endif
+        s.add_cmd(2, "OpenHardwareOpusDecoderForMultiStream", refuse(kNotSupported, "hwopus", "OpenHardwareOpusDecoderForMultiStream"));
         s.add_cmd(6, "OpenHardwareOpusDecoderForMultiStreamEx", refuse(kNotSupported, "hwopus", "OpenHardwareOpusDecoderForMultiStreamEx"));
         const Handler size = [](Request& req, Response& rsp) -> uint32_t {
+#ifndef _WIN32
+            // This compatibility reservation is parameter-independent, not codec
+            // validation. Check supplied input spans without borrowing/dereferencing them.
+            for (const auto* buffers : {&req.a, &req.x})
+                for (const auto& buffer : *buffers)
+                    if (buffer.size && !mem::is_mapped(buffer.addr, buffer.size)) {
+                        NXLOG_W("hwopus", "work reservation input is not owned readable guest memory");
+                        return kernel::kInvalidAddress;
+                    }
+            NXLOG_I("hwopus", "cmd %u: virtual compatibility work reservation %u; decoder opens remain unsupported",
+                    req.cmd, kOpusWorkBufferSize);
+#else
             NXLOG_I("hwopus", "game asked for the Opus work buffer size (cmd %u); reporting %u", req.cmd, kOpusWorkBufferSize);
+#endif
             rsp.push<uint32_t>(kOpusWorkBufferSize);
             return 0;
         };
@@ -856,7 +850,7 @@ void register_misc() {
 #endif
     add("ldr:ro", [] { return make_ro(); });
     add("mm:u", [] { return make_mm(); });
-    add("hwopus", [] { return make_hwopus(); });
+    register_hwopus_service();
 #ifdef _WIN32
     register_aoc_service();
 #endif
@@ -876,6 +870,10 @@ void register_misc() {
     add("htc:tenv", [] { return make_tma("nn::htc::tenv::IServiceManager", htc_tenv_cmds()); });
     add("htcs", [] { return make_tma("nn::tma::IHtcsManager", htcs_cmds()); });
     add("olsc:u", [] { return make_olsc(); });
+}
+
+void register_hwopus_service() {
+    add("hwopus", [] { return make_hwopus(); });
 }
 
 // Process-wide state back to its start-up value: the clock requests, and the events (cleared).

@@ -39,6 +39,9 @@ void register_aoc_service(AddOnContentInventory inventory = AddOnContentInventor
 void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.
 void register_csrng_service();
+// Selective hwopus manager. POSIX exposes upstream's virtual 0x8000 work reservation,
+// not real decoding: every decoder open is refused, including the PC silence fallback.
+void register_hwopus_service();
 // Upstream deliberate offline/no-device answers (stpl:u, caps, mii, nfc/nfp, etc.).
 // POSIX leaves csrng, aoc:u and the durable ectx writer to their explicit registration APIs.
 void register_misc();

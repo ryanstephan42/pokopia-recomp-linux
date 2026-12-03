@@ -469,50 +469,93 @@ NXTEST(album_saves_decodable_rgb_png_and_returns_upstream_entry) {
     CHECK_EQ(short_image.get<uint8_t>(0x1F), 0u);
 }
 
-NXTEST(hwopus_silence_fallback_snapshots_input_and_checks_output) {
+NXTEST(hwopus_selective_manager_preserves_virtual_reservation_without_other_services) {
     Environment env;
+    ipc::registry_reset();
+    auto account = std::make_shared<ipc::Service>("acc:u0");
+    ipc::register_service("acc:u0", [account] { return account; });
+    services::register_hwopus_service();
+    CHECK(ipc::make_service("acc:u0") == account);
+    for (const char* name : {"stpl:u", "ldr:ro", "mm:u", "audren:u", "aoc:u", "csrng", "caps:u"})
+        CHECK(!ipc::has_service(name));
+    auto manager = nxsvc::connect("hwopus");
+    REQUIRE(manager.valid());
+    uint8_t* input = guest_buffer(mem::kPage);
+    uint8_t* output = guest_buffer(mem::kPage);
+    REQUIRE(input && output);
+    const uint32_t parameters[] = {48000, 2, 1, 1, 0, 0};
+    std::memcpy(input, parameters, sizeof parameters);
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input), mem::kPage, mem::Prot::R));
+    std::memset(output, 0xEE, mem::kPage);
+    const auto handles = kernel::handle_count();
+    for (uint32_t command : {1u, 3u, 5u, 7u, 8u, 9u}) {
+        nxsvc::Args args;
+        if (command == 3 || command == 7 || command == 9)
+            args.buf_x(input, command == 3 ? 0x110 : 0x118);
+        else
+            args.u32(48000).u32(2).u32(0).u32(0);
+        const auto reply = manager.call(command, args.buf_b(output, mem::kPage));
+        REQUIRE(reply.ok());
+        REQUIRE(reply.out.size() >= sizeof(uint32_t));
+        CHECK_EQ(reply.get<uint32_t>(0), 0x8000u);
+        CHECK(reply.move.empty() && reply.copy.empty() && reply.objects.empty());
+        CHECK(std::all_of(reply.out.begin() + sizeof(uint32_t), reply.out.end(), [](uint8_t v) { return v == 0; }));
+        CHECK_EQ(kernel::handle_count(), handles);
+        CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+    }
+}
+
+NXTEST(hwopus_compatibility_queries_reject_unreadable_input_without_publication) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_hwopus_service();
     auto manager = nxsvc::connect("hwopus");
     REQUIRE(manager.valid());
     uint8_t* input = guest_buffer(2 * mem::kPage);
-    uint8_t* output = guest_buffer(2 * mem::kPage);
+    uint8_t* output = guest_buffer(mem::kPage);
+    REQUIRE(input && output);
+    std::memset(output, 0xEE, mem::kPage);
+    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input) + mem::kPage, mem::kPage, mem::Prot::None));
+    const auto handles = kernel::handle_count();
+    for (uint32_t command : {3u, 7u, 9u}) {
+        for (const void* source : {static_cast<const void*>(nullptr), reinterpret_cast<const void*>(1),
+                                  static_cast<const void*>(input + mem::kPage - 4)}) {
+            for (bool pointer : {false, true}) {
+                nxsvc::Args args;
+                if (pointer) args.buf_x(source, 0x118);
+                else args.buf_a(source, 0x118).buf_x(input, 0x118);
+                const auto reply = manager.call(command, args.buf_b(output, mem::kPage));
+                CHECK_EQ(reply.result, kernel::kInvalidAddress);
+                CHECK(reply.move.empty() && reply.copy.empty() && reply.objects.empty());
+                CHECK_EQ(reply.get<uint32_t>(0), 0u);
+                CHECK_EQ(kernel::handle_count(), handles);
+                CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+            }
+        }
+    }
+}
+
+NXTEST(hwopus_refuses_all_decoder_opens_without_objects_or_silent_output) {
+    Environment env;
+    auto manager = nxsvc::connect("hwopus");
+    REQUIRE(manager.valid());
+    uint8_t* input = guest_buffer(mem::kPage);
+    uint8_t* output = guest_buffer(mem::kPage);
     REQUIRE(input && output);
     const uint32_t parameters[] = {48000, 2};
     std::memcpy(input, parameters, sizeof parameters);
-    auto opened = manager.call(4, nxsvc::Args().buf_a(input, sizeof parameters));
-    REQUIRE(opened.ok());
-    auto decoder = manager.sub(opened);
-    REQUIRE(decoder.valid());
-    const uint8_t packet[] = {0, 0, 0, 2, 0, 0, 0, 0, 0x83, 3};
-    std::memcpy(input, packet, sizeof packet);
-    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input), mem::kPage, mem::Prot::R));
-    std::memset(output, 0xEE, 24);
-    auto decoded = decoder.call(8, nxsvc::Args().buf_a(input, sizeof packet).buf_b(output, 24));
-    CHECK(decoded.ok());
-    CHECK_EQ(decoded.get<uint32_t>(0), sizeof packet);
-    CHECK_EQ(decoded.get<uint32_t>(4), 6u);
-    CHECK(std::all_of(output, output + 24, [](uint8_t v) { return v == 0; }));
-    auto pointers = decoder.call(8, nxsvc::Args().buf_a(nullptr, 0).buf_x(input, sizeof packet)
-        .buf_b(nullptr, 0).buf_c(output, 24));
-    CHECK(pointers.ok());
-    CHECK_EQ(pointers.get<uint32_t>(0), sizeof packet);
-    CHECK_EQ(pointers.get<uint32_t>(4), 6u);
-
-    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(input) + mem::kPage, mem::kPage, mem::Prot::None));
-    for (const void* source : {static_cast<const void*>(nullptr), reinterpret_cast<const void*>(1),
-                               static_cast<const void*>(input + mem::kPage - 4)}) {
-        std::memset(output, 0xEE, 24);
-        auto refused = decoder.call(8, nxsvc::Args().buf_a(source, sizeof packet).buf_b(output, 24));
-        CHECK_EQ(refused.result, kernel::kInvalidAddress);
-        CHECK(std::all_of(output, output + 24, [](uint8_t v) { return v == 0xEE; }));
-        auto bad_parameters = manager.call(4, nxsvc::Args().buf_a(source, sizeof parameters));
-        CHECK_EQ(bad_parameters.result, kernel::kInvalidAddress);
-        CHECK(bad_parameters.move.empty());
+    std::memset(output, 0xEE, mem::kPage);
+    for (uint32_t command : {0u, 2u, 4u, 6u}) {
+        const auto reply = manager.call(command, nxsvc::Args().u32(48000).u32(2).u32(0x8000)
+            .buf_a(input, 0x118).buf_b(output, mem::kPage));
+        CHECK_EQ(reply.svc_rc, kernel::kOk);
+        CHECK_EQ(reply.result, services::res(11, 1));
+        CHECK(reply.move.empty() && reply.copy.empty() && reply.objects.empty());
+        CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xEE; }));
     }
-    REQUIRE(mem::protect(reinterpret_cast<uint64_t>(output) + mem::kPage, mem::kPage, mem::Prot::None));
-    std::memset(output + mem::kPage - 4, 0xEE, 4);
-    CHECK_EQ(decoder.call(8, nxsvc::Args().buf_a(input, sizeof packet)
-        .buf_b(output + mem::kPage - 4, 24)).result, kernel::kInvalidAddress);
-    CHECK(std::all_of(output + mem::kPage - 4, output + mem::kPage, [](uint8_t v) { return v == 0xEE; }));
+    auto unknown = manager.call(999);
+    CHECK_EQ(unknown.result, kernel::kStubService);
+    CHECK(unknown.move.empty() && unknown.copy.empty());
 }
 
 NXTEST(album_rejects_unreadable_images_before_filesystem_side_effects) {
