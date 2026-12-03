@@ -646,7 +646,7 @@ NXTEST(bsd_selective_init_refuses_malformed_requests_and_releases_with_last_clie
     CHECK(other.call(36, bsd_register_client()).ok());
 }
 
-NXTEST(bcat_selective_root_is_owned_until_last_domain_session_closes) {
+NXTEST(bcat_creator_domain_retains_local_child_until_last_session_closes) {
     Environment env;
     ipc::registry_reset();
     auto bsd = std::make_shared<ipc::Service>("bsd:s");
@@ -676,32 +676,98 @@ NXTEST(bcat_selective_root_is_owned_until_last_domain_session_closes) {
     CHECK(!service.expired() && !domain.expired());
     pooled1.close();
     CHECK(!service.expired() && !domain.expired());
-    const auto refused = pooled2.call(0, nxsvc::Args().with_pid().u64(0));
+    const auto created = pooled2.call(0, nxsvc::Args().with_pid().u64(0));
+    REQUIRE(created.ok());
+    REQUIRE(created.objects.size() == 1u);
+    CHECK(created.copy.empty() && created.move.empty());
+    std::weak_ptr<ipc::Service> child;
+    {
+        const auto session = kernel::handle_as<ipc::KSession>(pooled2.handle());
+        REQUIRE(session && session->dom);
+        const auto entry = session->dom->objects.find(created.objects[0]);
+        REQUIRE(entry != session->dom->objects.end());
+        child = entry->second;
+    }
+    const auto refused = pooled2.call(10100, {}, created.objects[0]);
     CHECK_EQ(refused.result, kernel::kStubService);
     CHECK(refused.copy.empty() && refused.move.empty() && refused.objects.empty());
+    CHECK(!child.expired());
     pooled2.close();
-    CHECK(service.expired() && domain.expired());
+    CHECK(service.expired() && domain.expired() && child.expired());
     CHECK_EQ(kernel::handle_count(), handles);
 }
 
-NXTEST(bcat_root_refuses_content_and_delivery_without_publishing_objects) {
+NXTEST(bcat_creator_session_owns_child_but_refuses_storage_and_delivery) {
     Environment env;
     ipc::registry_reset();
     services::register_bcat_service();
+    const auto handles = kernel::handle_count();
     auto root = nxsvc::connect("bcat:u");
     REQUIRE(root.valid());
-    REQUIRE(root.to_domain() == 1u);
+    const auto created = root.call(0, nxsvc::Args().with_pid().u64(0));
+    REQUIRE(created.ok());
+    REQUIRE(created.move.size() == 1u);
+    CHECK(created.copy.empty() && created.objects.empty());
+    auto child = root.sub(created);
+    REQUIRE(child.valid());
+    std::weak_ptr<ipc::Service> owned_child;
+    {
+        const auto session = kernel::handle_as<ipc::KSession>(child.handle());
+        REQUIRE(session);
+        owned_child = session->svc;
+    }
     uint8_t* output = guest_buffer(mem::kPage);
     REQUIRE(output);
     std::memset(output, 0xA5, mem::kPage);
-    const auto handles = kernel::handle_count();
-    for (uint32_t command : {0u, 1u, 2u, 999u}) {
+    for (uint32_t command : {1u, 2u, 999u}) {
         const auto reply = root.call(command, nxsvc::Args().with_pid().u64(0)
             .buf_a(nullptr, 16).buf_b(output, mem::kPage));
         CHECK_EQ(reply.svc_rc, kernel::kOk);
         CHECK_EQ(reply.result, kernel::kStubService);
         CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
         CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xA5; }));
+        CHECK_EQ(kernel::handle_count(), handles + 2);
+    }
+    root.close();
+    CHECK(!owned_child.expired());
+    for (uint32_t command : {10100u, 20300u, 20301u, 999u}) {
+        const auto reply = child.call(command, nxsvc::Args().u64(0).buf_b(output, mem::kPage));
+        CHECK_EQ(reply.result, kernel::kStubService);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        CHECK(std::all_of(output, output + mem::kPage, [](uint8_t v) { return v == 0xA5; }));
+        CHECK_EQ(kernel::handle_count(), handles + 1);
+    }
+    child.close();
+    CHECK(owned_child.expired());
+    CHECK_EQ(kernel::handle_count(), handles);
+}
+
+NXTEST(bcat_creator_rejects_malformed_requests_without_objects) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_bcat_service();
+    auto root = nxsvc::connect("bcat:u");
+    REQUIRE(root.valid());
+    REQUIRE(root.to_domain() == 1u);
+    const auto handles = kernel::handle_count();
+    const auto no_pid = root.call(0, nxsvc::Args().u64(0));
+    CHECK_EQ(no_pid.result, kernel::kInvalidCombination);
+    CHECK(no_pid.copy.empty() && no_pid.move.empty() && no_pid.objects.empty());
+    const auto short_body = root.call(0, nxsvc::Args().with_pid().u32(0));
+    CHECK_EQ(short_body.result, kernel::kInvalidSize);
+    CHECK(short_body.copy.empty() && short_body.move.empty() && short_body.objects.empty());
+    const nxsvc::Args unexpected[] = {
+        nxsvc::Args().with_pid().u64(0).hcopy(root.handle()),
+        nxsvc::Args().with_pid().u64(0).buf_a(nullptr, 8),
+        nxsvc::Args().with_pid().u64(0).buf_b(nullptr, 8),
+        nxsvc::Args().with_pid().u64(0).buf_w(nullptr, 8),
+        nxsvc::Args().with_pid().u64(0).buf_x(nullptr, 8),
+        nxsvc::Args().with_pid().u64(0).buf_c(nullptr, 8),
+    };
+    for (const auto& args : unexpected) {
+        const auto reply = root.call(0, args);
+        CHECK_EQ(reply.result, kernel::kInvalidCombination);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
         CHECK_EQ(kernel::handle_count(), handles);
     }
 }

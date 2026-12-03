@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <vector>
@@ -1390,10 +1391,30 @@ void register_socket_service() {
 }
 
 void register_bcat_service() {
-    // The inspected initializer only acquires this root and uses CMIF domain/session controls.
-    // KSession/DomainState own its lifetime; no BCAT backend or empty-cache policy is selected.
-    // In particular, do not expose upstream's creator commands and completed-sync stand-ins.
-    add("bcat:u", [] { return std::make_shared<ipc::Service>("nn::bcat::detail::ipc::IServiceCreator"); });
+    add("bcat:u", [] {
+        return make_iface("nn::bcat::detail::ipc::IServiceCreator", [](ipc::Service& s) {
+            cmd(s, "bcat", 0, "CreateBcatService", [](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
+                if (!req.has_pid || req.in_size < sizeof(uint64_t)) {
+                    NXLOG_W("bcat", "CreateBcatService requires a PID descriptor and an 8-byte placeholder");
+                    return req.has_pid ? kernel::kInvalidSize : kernel::kInvalidCombination;
+                }
+                if (!req.in_copy.empty() || !req.in_move.empty() || !req.in_services.empty() ||
+                    !req.a.empty() || !req.b.empty() || !req.w.empty() || !req.x.empty() || !req.c.empty()) {
+                    NXLOG_W("bcat", "CreateBcatService takes no buffers, handles or input interfaces");
+                    return kernel::kInvalidCombination;
+                }
+                // The wire PID/body are placeholders, not host authentication. IPC owns the local child's lifetime.
+                // Do not expose upstream's empty-cache/completed-sync stand-ins on this child.
+                try {
+                    rsp.push_object(std::make_shared<ipc::Service>("nn::bcat::detail::ipc::IBcatService"));
+                } catch (const std::bad_alloc&) {
+                    NXLOG_W("bcat", "CreateBcatService: allocation failed");
+                    return kernel::kOutOfMemory;
+                }
+                return 0;
+            });
+        });
+    });
 }
 #endif
 

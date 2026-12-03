@@ -565,16 +565,17 @@ resolver, DNS or host network is behind them. RegisterClient 0/33 and every
 other BSD command remain kStubService, and no other network service is
 registered. This is local initialization discovery, not working networking.
 
-`register_bcat_service()` selectively exposes only the `bcat:u` root for
-the existing CMIF domain/session controls. Real `KSession`/`DomainState`
-ownership keeps it alive across the SDK's session pool and releases it on
-the last close. Actual native-bridge startup passes root acquisition, then
-reaches creator command 0 with eight raw input bytes. It is refused with
-`kStubService`; the private first-unsupported harness stops before any guest
-termination Result or Break. PID/buffer descriptor shape was not captured.
-Every BCAT method, including creator0/1/2, remains `kStubService`. This does
-not select upstream's virtual empty-cache/completed-sync policy, create
-content objects/files, or enable background delivery, downloads or networking.
+`register_bcat_service()` selectively exposes the `bcat:u` root and creator0,
+which returns one local `IBcatService`. Creation requires a PID descriptor and
+an 8-byte opaque placeholder, with no buffers, handles or input interfaces.
+Neither wire PID nor placeholder is treated as authenticated host identity.
+Real `KSession`/`DomainState` ownership retains root/child interfaces across
+domain/session clones and releases them on the last close.
+The prior root-only real run observed acquisition and creator0/raw8 refusal;
+the SendPid/no-descriptor layout comes from bounded proxy source inspection,
+not that run's default warning log. Creator1/2 and every child method remain
+`kStubService`. No upstream virtual empty-cache/completed-sync policy,
+content files, background delivery, downloads or networking are enabled.
 Other BCAT aliases, SSL/NIFM/DNS and broad network registration are untouched.
 
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
