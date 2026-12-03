@@ -42,6 +42,9 @@ void register_power_service();
 bool register_language_settings_service();
 void register_hid();
 void hid_reset(); // Join the sampler before resetting kernel handles or memory.
+// Optional production audio component; quiesce guest callers before reset.
+void register_audio();
+void audio_reset();
 // POSIX/Android port policy: durable app-private ectx writer; 511 non-recycled slots,
 // 64 MiB committed-record budget. Explicit absolute directory, never reset_all() state.
 bool register_error_context_service(const std::string& directory);
@@ -49,7 +52,7 @@ bool register_error_context_service(const std::string& directory);
 // Other configured zones fail registration; no firmware timezone database is loaded.
 bool register_time_user_service();
 // Read-only virtual RomFS IStorage for the SDK's own MountRom parser.
-// Explicit source directory; no save, log, device or writable filesystem APIs.
+// Explicit source; disabled-only access logging, no saves, devices or writable filesystem.
 bool register_romfs_service(const std::string& directory);
 #endif
 // Resets volatile service state (tests, a restart of the guest), not persistent diagnostic records.

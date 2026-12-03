@@ -878,6 +878,26 @@ bool register_romfs_service(const std::string& directory) {
             rsp.push_object(make_storage_rom(image));
             return 0;
         });
+        service->add_cmd(1004, "SetGlobalAccessLogMode", [initialized](Request& req, Response&) -> uint32_t {
+            if (!initialized->load() || req.in_size < sizeof(uint32_t)) {
+                NXLOG_W("fs", "SetGlobalAccessLogMode requires an initialized process and four-byte mode");
+                return fs::rc::kInvalidArgument;
+            }
+            if (req.arg<uint32_t>(0) != 0) {
+                NXLOG_W("fs", "SetGlobalAccessLogMode: enabled access-log destinations are unavailable");
+                return fs::rc::kNotImplemented;
+            }
+            return 0;
+        });
+        service->add_cmd(1005, "GetGlobalAccessLogMode", [initialized](Request&, Response& rsp) -> uint32_t {
+            if (!initialized->load()) {
+                NXLOG_W("fs", "GetGlobalAccessLogMode before SetCurrentProcess");
+                return fs::rc::kInvalidArgument;
+            }
+            // This read-only provider has no enabled filesystem access-log destination.
+            rsp.push<uint32_t>(0);
+            return 0;
+        });
         return service;
     });
     const auto stats = image->stats();

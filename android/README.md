@@ -158,7 +158,9 @@ placeholder and the send-PID descriptor, binding that service instance to the
 single emulated process. Domain objects and cloned sessions retain that state;
 zero in the PID slot alone is not evidence that the descriptor is absent.
 POSIX reads use rooted descriptors, reject symlinks/special files and report
-truncation/I/O failures. Saves, writable filesystems, access-log setters,
+truncation/I/O failures. Access-log queries report the real disabled policy;
+setting mode zero is idempotent, while enabled destinations fail explicitly.
+Both require the initialized process session. Saves, writable filesystems,
 indexed/other-program mounts and `OperateRange` remain explicitly unsupported;
 the Windows service registrations are unchanged. Registration scans the named
 tree, so callers must obtain access authorization before invoking it with real

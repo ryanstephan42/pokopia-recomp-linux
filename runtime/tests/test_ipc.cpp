@@ -367,12 +367,34 @@ NXTEST(romfs_mount_uses_real_domain_storage_and_rejects_writes_or_invalid_reads)
     Buf wire;
     CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 200, {})), 0u);
     CHECK(result_of(reply_of(wire), 16) != 0u);
+    CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 1005, {})), 0u);
+    CHECK(result_of(reply_of(wire), 16) != 0u);
     auto initialize = domain_msg(root, 1, 1, pack(uint64_t{0}));
     CHECK_EQ(send_msg(wire, fsp, initialize), 0u);
     CHECK(result_of(reply_of(wire), 16) != 0u); // A zero PID without its descriptor is not initialization.
     initialize.has_pid = true;
     CHECK_EQ(send_msg(wire, fsp, initialize), 0u);
     CHECK_EQ(result_of(reply_of(wire), 16), 0u);
+    auto access_log_mode = [&] {
+        CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 1005, {})), 0u);
+        const auto response = reply_of(wire);
+        CHECK_EQ(result_of(response, 16), 0u);
+        return at32(response.msg.raw, 32);
+    };
+    CHECK_EQ(access_log_mode(), 0u);
+    CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 1004, pack(uint32_t{0}))), 0u);
+    CHECK_EQ(result_of(reply_of(wire), 16), 0u);
+    for (uint32_t mode : {1u, 2u, 3u, UINT32_MAX}) {
+        CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 1004, pack(mode))), 0u);
+        CHECK(result_of(reply_of(wire), 16) != 0u);
+        CHECK_EQ(access_log_mode(), 0u);
+    }
+    const auto session = std::dynamic_pointer_cast<nxrt::ipc::KSession>(nxrt::kernel::handle_get(fsp));
+    REQUIRE(session && session->svc);
+    nxrt::ipc::Request truncated;
+    nxrt::ipc::Response rejected;
+    truncated.cmd = 1004;
+    CHECK(session->svc->handle(truncated, rejected) != 0u);
     CHECK_EQ(send_msg(wire, fsp, domain_msg(root, 1, 200, {})), 0u);
     auto reply = reply_of(wire);
     CHECK_EQ(result_of(reply, 16), 0u);

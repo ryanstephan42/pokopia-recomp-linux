@@ -43,7 +43,7 @@ The common core/app owner must:
    sources belong in the Android core list.
 2. Call `nxrt::services::register_audio()` alongside production service
    registration. It also registers `audout:u`/`audin:u` and `aud:u` command 2's
-   renderer-manager path. These hooks are declared in `services_internal.h`.
+   renderer-manager path. Registration/reset hooks are public in `nxrt/services.h`.
 3. Before guest entry, set `nxrt::audio::set_host_active(false)`. Forward host
    resume/pause/focus policy using `set_host_active(resumed && focused)` alongside
    `services::amctl::set_host_state`. Audio need not depend on surface presence.
