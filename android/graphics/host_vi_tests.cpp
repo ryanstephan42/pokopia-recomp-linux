@@ -27,6 +27,7 @@ constexpr const char* finalize = "_ZN2nn2vi8FinalizeEv";
 constexpr const char* vsync = "_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE";
 constexpr const char* vrr = "_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb";
 constexpr const char* individual_displays = "_ZN2nn10streamplay24CreateIndividualDisplaysEi";
+constexpr const char* individual_window = "_ZN2nn10streamplay21GetNativeWindowHandleENS0_7GuestIdE";
 uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0) {
     Ctx context{};
     context.x[0] = a;
@@ -74,6 +75,7 @@ NXTEST(controller_true_cannot_fabricate_backend_readiness_or_guest_writes) {
     CHECK(call_traps(initialize));
     CHECK(call_traps(vrr, 0, 1));
     CHECK(call_traps(individual_displays, 2));  // Idle policy alone cannot fabricate a backend.
+    CHECK(call_traps(individual_window));
     CHECK(call_traps(individual_displays, 3));
     CHECK(call(open_display, output) == 0x272);
     uint64_t unchanged = 0;
@@ -84,6 +86,7 @@ NXTEST(controller_true_cannot_fabricate_backend_readiness_or_guest_writes) {
     CHECK(call_traps(individual_displays, 2));
     REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
     CHECK(call_traps(individual_displays, 2));  // An old thunk cannot retain the previous policy.
+    CHECK(call_traps(individual_window));
 }
 
 NXTEST(upstream_display_clock_has_real_shared_waitable_handles_and_reset_isolation) {
@@ -153,6 +156,7 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     const auto declarations = nxrt::nvn::backend_stats();
     CHECK(call(individual_displays, 2) == 2);  // Void-style declaration preserves x0, not a synthetic Result.
     CHECK(call(individual_displays, 2) == 2);
+    CHECK(call_traps(individual_window));  // No live display/layer to borrow yet.
     const auto after_declarations = nxrt::nvn::backend_stats();
     CHECK(after_declarations.draws == declarations.draws);
     CHECK(after_declarations.dispatches == declarations.dispatches);
@@ -188,20 +192,50 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     REQUIRE(call(native_window, output + 16, layer) == 0);
     REQUIRE(nxrt::mem::copy_from_guest(output + 16, &window, sizeof window));
     CHECK(window && window != display && window != layer);
+    CHECK(call_traps(individual_window));  // A new layer invalidates an earlier declaration.
+    CHECK(call(individual_displays, 2) == 2);
+    CHECK(call(individual_window) == window);
+    CHECK(call(individual_window) == window);
+    CHECK(call_traps(individual_window, 1));
+    CHECK(call_traps(individual_window, 0x100));  // Do not widen zero to the SDK's low-byte aliases.
+    idle_policy = false;
+    CHECK(call_traps(individual_window));
+    idle_policy = true;
+    NVNwindowBuilder builder{};
+    app.api.nvnWindowBuilderSetDevice(&builder, app.device.get());
+    app.api.nvnWindowBuilderSetDefaults(&builder);
+    auto* borrowed = reinterpret_cast<void*>(window);
+    app.api.nvnWindowBuilderSetNativeWindow(&builder, borrowed);
+    CHECK(app.api.nvnWindowBuilderGetNativeWindow(&builder) == borrowed);
+    NVNtexture* images[]{app.window_textures.front()->obj.get()};
+    app.api.nvnWindowBuilderSetTextures(&builder, 1, images);
+    NVNwindow owned_window{};
+    REQUIRE(app.api.nvnWindowInitialize(&owned_window, &builder));
+    CHECK(app.api.nvnWindowGetNativeWindow(&owned_window) == borrowed);
+    app.api.nvnWindowFinalize(&owned_window);
     CHECK(call(close_display, display) == 0x272);
     CHECK(call(vsync, output + 32, display) == 0x272);  // Unknown SDK layout remains closed.
     controller_ready = false;
     CHECK(call_traps(individual_displays, 2));
+    CHECK(call_traps(individual_window));
     CHECK(call(native_window, output + 16, layer) == 0x272);
     controller_ready = true;
+    CHECK(call(destroy_layer, layer) == 0);
+    CHECK(call_traps(individual_window));
+    REQUIRE(call(create_layer, output + 8, display) == 0);
+    CHECK(call_traps(individual_window));  // Reusing token storage does not revive its declaration.
+    CHECK(call(individual_displays, 2) == 2);
+    CHECK(call(individual_window) == window);
     CHECK(call(destroy_layer, layer) == 0);
     CHECK(call(native_window, output + 16, layer) == 0x272);
     CHECK(call(close_display, display) == 0);
     CHECK(call(finalize) == 0);
     CHECK(call_traps(individual_displays, 2));
+    CHECK(call_traps(individual_window));
     CHECK(app.validation().errors == 0 && app.validation().warnings == 0);
     nxrt::android_gfx::revoke_host_vi_adapter();
     CHECK(call_traps(individual_displays, 2));
+    CHECK(call_traps(individual_window));
     CHECK(call(open_display, output) == 0x272);
     app.shutdown();
     REQUIRE(nxrt::android_gfx::detach_window(&error));

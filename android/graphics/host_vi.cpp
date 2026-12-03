@@ -10,6 +10,7 @@
 #include "nxrt/services_api.h"
 #include <array>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace nxrt::android_gfx {
@@ -20,6 +21,7 @@ struct State {
     HostViOptions options;
     bool installed = false, initialized = false, display = false, layer = false;
     bool vrr_capability = false;
+    std::optional<int32_t> individual_display_count;
     alignas(16) std::array<uint8_t, 0x100> display_token{}, layer_token{}, window_token{};
 };
 State& state() {
@@ -41,6 +43,7 @@ void initialize(Ctx* c) {
     std::lock_guard lock(s.mutex);
     if (!ready(s)) trap("void nn::vi::Initialize requires live host NVN and retained controller", c->fn);
     s.initialized = true;
+    s.individual_display_count.reset();
     c->x[0] = 0;
 }
 void finalize(Ctx* c) {
@@ -49,6 +52,7 @@ void finalize(Ctx* c) {
     const bool success = s.installed && s.initialized && !s.display && !s.layer;
     if (!success) trap("void nn::vi::Finalize requires closed host display and layer", c->fn);
     s.initialized = false;
+    s.individual_display_count.reset();
     c->x[0] = 0;
 }
 void open_display(Ctx* c) {
@@ -71,6 +75,7 @@ void close_display(Ctx* c) {
     if (success) {
         s.display = false;
         s.vrr_capability = false;
+        s.individual_display_count.reset();
     }
     result(c, success, "CloseDisplay");
 }
@@ -80,14 +85,20 @@ void create_layer(Ctx* c) {
     const auto value = token(s.layer_token);
     const bool success = ready(s) && s.initialized && s.display && !s.layer &&
         c->x[1] == token(s.display_token) && mem::copy_to_guest(c->x[0], &value, sizeof value);
-    if (success) s.layer = true;
+    if (success) {
+        s.layer = true;
+        s.individual_display_count.reset();
+    }
     result(c, success, "CreateLayer");
 }
 void destroy_layer(Ctx* c) {
     auto& s = state();
     std::lock_guard lock(s.mutex);
     const bool success = s.installed && s.initialized && s.layer && c->x[0] == token(s.layer_token);
-    if (success) s.layer = false;
+    if (success) {
+        s.layer = false;
+        s.individual_display_count.reset();
+    }
     result(c, success, "DestroyLayer");
 }
 void native_window(Ctx* c) {
@@ -140,8 +151,26 @@ void individual_displays(Ctx* c) {
         trap("nn::streamplay::CreateIndividualDisplays requires explicit idle policy and live host VI", c->fn);
     }
     // Upstream replaces the outer call; never enter console VI/resource-manager initialization.
+    s.individual_display_count = count;
     NXLOG_I("android.vi", "CreateIndividualDisplays(%d): idle host-NVN declaration only; no console driver, guest displays or streaming",
             count);
+}
+
+void individual_native_window(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    // The pinned SDK masks the low byte, but only canonical selector zero is established here.
+    const uint32_t guest = static_cast<uint32_t>(c->x[0]);
+    const bool idle = s.installed && s.individual_display_count &&
+        s.options.idle_individual_displays_allowed &&
+        s.options.idle_individual_displays_allowed(*s.individual_display_count);
+    if (guest != 0 || !idle || !s.initialized || !s.display || !s.layer || !ready(s)) {
+        NXLOG_E("android.vi", "streamplay GetNativeWindowHandle refused: selector=%u idle_declaration=%u display=%u layer=%u",
+                guest, idle ? 1u : 0u, s.display ? 1u : 0u, s.layer ? 1u : 0u);
+        trap("streamplay GetNativeWindowHandle requires selector zero and a live borrowed idle host window", c->fn);
+    }
+    c->x[0] = token(s.window_token);
+    NXLOG_I("android.vi", "streamplay GetNativeWindowHandle(0): borrowed existing host VI/NVN token; no guest window or stream");
 }
 }
 
@@ -177,6 +206,9 @@ bool install_host_vi_adapter(HostViOptions options, std::string& error) {
         constexpr const char* name = "_ZN2nn10streamplay24CreateIndividualDisplaysEi";
         hle_register(name, individual_displays);
         module_override_symbol(name);
+        constexpr const char* window = "_ZN2nn10streamplay21GetNativeWindowHandleENS0_7GuestIdE";
+        hle_register(window, individual_native_window);
+        module_override_symbol(window);
     }
     NXLOG_I("android.vi", "explicit upstream host-NVN VI adapter installed; no guest gsv/nvdrv emulation");
     return true;
@@ -188,6 +220,7 @@ void revoke_host_vi_adapter() {
         std::lock_guard lock(s.mutex);
         s.installed = s.initialized = s.display = s.layer = false;
         s.vrr_capability = false;
+        s.individual_display_count.reset();
         s.options = {};
     }
     services::viapi::reset_display_vsync();

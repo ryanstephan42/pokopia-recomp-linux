@@ -182,13 +182,27 @@ an idle host-NVN declaration, creating no console resource manager, driver
 object, guest display, stream or media/input producer. Unsupported calls trap;
 no ignored Result is used to enforce the gate.
 
-This reuses the upstream **outer** replacement instead of bypassing
-`nv::InitCheck` and continuing into console `vi2` initialization. Generic
-`nv::InitCheck` is not overridden, no dummy driver pointer is written and no
-streamplay guest-window alias is installed. Other streaming controls remain
-the embedding/service policy's responsibility and are not enabled here.
-Quiesced revocation removes both readiness callbacks; retained thunks refuse,
-including after a subsequent install without the optional idle policy.
+The same opt-in installs `streamplay::GetNativeWindowHandle(GuestId)`, restricted
+to selector zero. After an accepted idle declaration, it borrows the **same**
+opaque logical token returned by checked `vi::GetNativeWindow`; no new token,
+display, `ANativeWindow` or console object is allocated. It additionally requires
+the current host display/layer, initialized VI, live idle policy and retained
+backend readiness. This token is non-owning and only for the established host
+NVN opaque native-window path: NVN builders/windows copy its bits and do not
+dereference or own it. It is not a general console native-window object.
+Layer creation/destruction, display close, VI initialize/finalize and adapter
+revocation invalidate the idle declaration; recreating a layer requires a new
+declaration even though the static token storage is reused.
+
+This reuses upstream's **outer** replacement and existing host-window alias
+instead of bypassing `nv::InitCheck` into console `vi2` initialization. Generic
+`nv::InitCheck` is not overridden and no dummy driver pointer is written.
+Unsupported selectors or stale/inactive getters trap rather than returning a
+null or success-shaped pointer. The embedding must quiesce consumers before
+teardown; a cached borrowed token is not ownership or a stale-access API.
+Other streaming controls remain the embedding/service policy's responsibility
+and are not enabled here. Quiesced revocation removes both readiness callbacks;
+retained thunks refuse, including after a subsequent install without idle policy.
 
 `GetDisplayVsyncEvent` deliberately refuses SDK event attachment until its
 actual SDK layout and attachment ABI are verified; the adapter never guesses

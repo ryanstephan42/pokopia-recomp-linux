@@ -10,7 +10,8 @@ struct HostViOptions {
     // The adapter separately requires the real production backend_can_present().
     std::function<bool()> controller_ready;
     // Optional explicit idle/no-guest policy, including the accepted display count.
-    // Does not authorize streaming, guest windows or console-driver initialization.
+    // Allows borrowing the existing VI/NVN window for selector zero, not creating
+    // guest windows, streaming or console-driver initialization.
     std::function<bool(int32_t)> idle_individual_displays_allowed;
 };
 // Explicit opt-in before module linking; no gsv/nvdrv services are registered.
