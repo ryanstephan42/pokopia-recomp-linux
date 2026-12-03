@@ -308,16 +308,32 @@ ServicePtr make_accessor(std::shared_ptr<Bytes> data) {
         });
         s.add_cmd(10, "Write", [data](Request& req, Response&) -> uint32_t {
             const int64_t off = req.arg<int64_t>(0);
-            const ipc::Buffer b = req.in_buf(0);
+            const ipc::Buffer b = input_buffer_for_access(req, 0);
             if (!span_ok(data->size(), off, b.size)) return kInvalidOffset;
+#ifdef _WIN32
             buf_read(b, data->data() + off, b.size);
+#else
+            std::lock_guard lock(mu());
+            if (b.size && !mem::copy_from_guest(b.addr, data->data() + off, b.size)) {
+                NXLOG_W("am", "IStorageAccessor Write: input is not owned readable guest memory");
+                return kernel::kInvalidAddress;
+            }
+#endif
             return 0;
         });
         s.add_cmd(11, "Read", [data](Request& req, Response&) -> uint32_t {
             const int64_t off = req.arg<int64_t>(0);
-            const ipc::Buffer b = req.out_buf(0);
+            const ipc::Buffer b = output_buffer_for_access(req, 0);
             if (!span_ok(data->size(), off, b.size)) return kInvalidOffset;
+#ifdef _WIN32
             buf_write(b, data->data() + off, b.size);
+#else
+            std::lock_guard lock(mu());
+            if (b.size && !mem::copy_to_guest(b.addr, data->data() + off, b.size)) {
+                NXLOG_W("am", "IStorageAccessor Read: output is not owned writable guest memory");
+                return kernel::kInvalidAddress;
+            }
+#endif
             return 0;
         });
     });
@@ -1265,6 +1281,20 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
     a->id = full_id & 0xFFFF;
     a->mode = mode;
     return make_iface("ILibraryAppletAccessor", [a](Service& s) {
+        auto applet_ignored = [a](const char* name, size_t zero_bytes = 0) -> Handler {
+#ifdef _WIN32
+            (void)a;
+#else
+            // These synchronous applets need no foreground, GPU time or process exit.
+            if (a->id == kAppletIdError || cancelled_applet(a->id))
+                return [name, zero_bytes](Request&, Response& rsp) -> uint32_t {
+                    NXLOG_D("am", "%s: accepted for a noninteractive applet, no host UI action", name);
+                    rsp.out.insert(rsp.out.end(), zero_bytes, uint8_t{0});
+                    return 0;
+                };
+#endif
+            return ignored(name, zero_bytes);
+        };
         s.add_cmd(0, "GetAppletStateChangedEvent", [a](Request&, Response& rsp) -> uint32_t {
             rsp.out_copy.push_back(a->state_event.new_handle());
             return 0;
@@ -1310,8 +1340,8 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
         s.add_cmd(30, "GetResult", [a](Request&, Response&) -> uint32_t {
             return cancelled_applet(a->id) ? kAppletCanceled : 0;
         });
-        s.add_cmd(50, "SetOutOfFocusApplicationSuspendingEnabled", ignored("SetOutOfFocusApplicationSuspendingEnabled"));
-        s.add_cmd(60, "PresetLibraryAppletGpuTimeSliceZero", ignored("PresetLibraryAppletGpuTimeSliceZero"));
+        s.add_cmd(50, "SetOutOfFocusApplicationSuspendingEnabled", applet_ignored("SetOutOfFocusApplicationSuspendingEnabled"));
+        s.add_cmd(60, "PresetLibraryAppletGpuTimeSliceZero", applet_ignored("PresetLibraryAppletGpuTimeSliceZero"));
         s.add_cmd(100, "PushInData", [a](Request& req, Response&) -> uint32_t {
             std::shared_ptr<Bytes> d = storage_bytes(req);
             if (!d) return kInvalidStorage;
@@ -1344,29 +1374,29 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
             rsp.out_copy.push_back(a->interactive_out_event.new_handle());
             return 0;
         });
-        s.add_cmd(110, "NeedsToExitProcess", ignored("NeedsToExitProcess", 1));
+        s.add_cmd(110, "NeedsToExitProcess", applet_ignored("NeedsToExitProcess", 1));
         s.add_cmd(120, "GetLibraryAppletInfo", [a](Request&, Response& rsp) -> uint32_t {
             rsp.push<uint32_t>(a->full_id);
             rsp.push<uint32_t>(a->mode);
             return 0;
         });
-        s.add_cmd(150, "RequestForAppletToGetForeground", ignored("RequestForAppletToGetForeground"));
+        s.add_cmd(150, "RequestForAppletToGetForeground", applet_ignored("RequestForAppletToGetForeground"));
         // Switch 2: one input bool, no output (sdk proxy at 0x75001bd560). Name and meaning unknown; accepted.
-        s.add_cmd(90, "Cmd90", ignored("ILibraryAppletAccessor Cmd90"));
+        s.add_cmd(90, "Cmd90", applet_ignored("ILibraryAppletAccessor Cmd90"));
     });
 }
 
 // CreateLibraryApplet(u32 applet id, u32 library applet mode) and CreateLibraryAppletEx (the same two words first). The inline
 // keyboard (a partial-foreground mode) is refused: it talks a different protocol the game would wait on forever.
 uint32_t create_library_applet(const char* cmd, Request& req, Response& rsp) {
-#ifndef _WIN32
-    (void)req;
-    (void)rsp;
-    NXLOG_W("am", "%s: library applets are not implemented by the POSIX backend", cmd);
-    return kernel::kNotImplemented;
-#endif
     const uint32_t id = req.arg<uint32_t>(0);
     const uint32_t mode = req.arg<uint32_t>(4);
+#ifndef _WIN32
+    if (mode != kAppletModeAllForeground || ((id & 0xFFFF) != kAppletIdError && !cancelled_applet(id & 0xFFFF))) {
+        NXLOG_W("am", "%s(applet 0x%x, mode %u): no POSIX host UI/protocol implementation", cmd, id, mode);
+        return kLibraryAppletFailed;
+    }
+#endif
     if ((id & 0xFFFF) == kAppletIdSwkbd && mode != kAppletModeAllForeground) {
         NXLOG_W("am", "%s(applet 0x%x, mode %u): the inline software keyboard is not supported", cmd, id, mode);
         return kLibraryAppletFailed;
@@ -1376,14 +1406,28 @@ uint32_t create_library_applet(const char* cmd, Request& req, Response& rsp) {
     return 0;
 }
 
-// The guest bytes behind a transfer memory handle, copied (the keyboard's work buffer: the initial text). Zeros when unreadable.
+// The guest bytes behind a transfer memory handle, copied. Windows retains its legacy zero fallback; POSIX rejects unreadable input.
 std::shared_ptr<Bytes> transfer_memory_bytes(const Request& req, int64_t size) {
+#ifdef _WIN32
     auto d = std::make_shared<Bytes>(static_cast<size_t>(size), uint8_t{0});
     if (!req.in_copy.empty())
         if (auto tm = kernel::handle_as<kernel::KTransferMemory>(req.in_copy[0]))
             if (tm->addr && size > 0 && static_cast<uint64_t>(size) <= tm->size && mem::is_mapped(tm->addr, static_cast<uint64_t>(size)))
                 std::memcpy(d->data(), reinterpret_cast<const void*>(tm->addr), static_cast<size_t>(size));
     return d;
+#else
+    const auto tm = req.in_copy.empty() ? nullptr : kernel::handle_as<kernel::KTransferMemory>(req.in_copy[0]);
+    if (!tm || static_cast<uint64_t>(size) > tm->size) {
+        NXLOG_W("am", "transfer storage: missing transfer memory or size exceeds its extent");
+        return nullptr;
+    }
+    auto d = std::make_shared<Bytes>(static_cast<size_t>(size), uint8_t{0});
+    if (!mem::copy_from_guest(tm->addr, d->data(), static_cast<uint64_t>(size))) {
+        NXLOG_W("am", "transfer storage: input is not owned readable guest memory");
+        return nullptr;
+    }
+    return d;
+#endif
 }
 
 // ILibraryAppletCreator: the library applets above, and the storages handed to them.
@@ -1405,14 +1449,18 @@ ServicePtr make_library_applet_creator() {
         s.add_cmd(11, "CreateTransferMemoryStorage", [](Request& req, Response& rsp) -> uint32_t {
             const int64_t size = req.arg<int64_t>(8);
             if (!storage_size_ok(size)) return kOutOfMemory;
-            rsp.push_object(new_storage(transfer_memory_bytes(req, size)));
+            auto bytes = transfer_memory_bytes(req, size);
+            if (!bytes) return kInvalidStorage;
+            rsp.push_object(new_storage(std::move(bytes)));
             close_copies(req);
             return 0;
         });
         s.add_cmd(12, "CreateHandleStorage", [](Request& req, Response& rsp) -> uint32_t {
             const int64_t size = req.arg<int64_t>(0);
             if (!storage_size_ok(size)) return kOutOfMemory;
-            rsp.push_object(new_storage(transfer_memory_bytes(req, size)));
+            auto bytes = transfer_memory_bytes(req, size);
+            if (!bytes) return kInvalidStorage;
+            rsp.push_object(new_storage(std::move(bytes)));
             close_copies(req);
             return 0;
         });

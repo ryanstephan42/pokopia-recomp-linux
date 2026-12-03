@@ -564,8 +564,17 @@ bounded service port, not a claim that every legacy service buffer is checked.
 The keyboard question/answer broker is portable and remains default-off.
 An actual host UI must enable it, poll `swkbdui::pending`, and submit text or
 cancellation with `answer`; compiling the broker creates no Android UI.
-The separate POSIX `CreateLibraryApplet` gate remains unchanged, so this is
-plumbing for the embedding, not a claim that keyboard applets can launch yet.
+POSIX `CreateLibraryApplet` and `CreateLibraryAppletEx` now admit only mode 0
+for the documented noninteractive error, shop, friend invitation, data erase,
+network connection and GameShare matchmaking applets. Their existing accessor
+state, input-storage copies and real completion events are reused. Error data
+is logged and returns success; the other five end with `LibraryAppletCanceled`
+(128-22), without output or host UI. Neither path changes host focus or lifecycle.
+Storage reads/writes and transfer snapshots use checked owned-page copies.
+Unknown, keyboard, player-selection and controller applets, and other modes,
+remain refused with the SDK's graceful launch-failure result 128-712, without
+an accessor. Configured keyboard text alone does not lift that gate. This is
+not a keyboard UI, account/authentication, controller or save-management backend.
 
 Focused, public-source checks use the production sm:/HIPC dispatch and handles,
 the tracked open font, and a generated RGBA image (no game or console data):
@@ -574,7 +583,7 @@ the tracked open font, and a generated RGBA image (no game or console data):
 flock -w 120 /tmp/pokopia-light.lock timeout 600 sh -c '
   cmake -S android/core/tests -B android/build/services-host -G Ninja &&
   cmake --build android/build/services-host --target nxrt_posix_service_tests -j2 &&
-  ctest --test-dir android/build/services-host -R "^services$" --output-on-failure'
+  ctest --test-dir android/build/services-host -R "^(services|applets)$" --output-on-failure'
 ```
 
 The same target cross-builds with the NDK toolchain, `ANDROID_PLATFORM=android-26`

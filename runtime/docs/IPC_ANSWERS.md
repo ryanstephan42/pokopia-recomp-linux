@@ -48,3 +48,13 @@ line. "Cancelled" = Start ends the applet at once and GetResult answers 128-22 (
 Not launchable from Pokopia (no import reaches them): controller support / strap guide / firmware update (nn::hid), web, offline web,
 album / photo viewer, Mii edit, amiibo settings, parental controls (nn::la::auth), chat, save data backup, inline (modeless) keyboard.
 The inline keyboard is still refused with 128-712.
+
+**POSIX port boundary:** the Android core enables the existing error, shop,
+MyPage, data-erase, net-connect and GameShare-matchmaking flows only in library
+applet mode 0. Start runs the same upstream log/cancel behavior and signals the
+real completion event; no UI or successful network/save operation is fabricated.
+Unknown and interactive applets (including all player-select modes and the
+keyboard), and other library applet modes, are refused at creation with 128-712.
+The broader PC table above remains unchanged. POSIX storage and transfer-memory
+inputs are checked owned-page snapshots, rather than raw guest pointers or
+success-shaped zero data for an unreadable transfer handle.

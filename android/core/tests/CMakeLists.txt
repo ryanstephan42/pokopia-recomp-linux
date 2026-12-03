@@ -20,11 +20,12 @@ foreach(group hooks eh eh_abi3 eh_typeinfo svc_thread_query ipc svc_fs_romfs svc
   set_tests_properties("${group}" PROPERTIES TIMEOUT 30)
 endforeach()
 
-add_executable(nxrt_posix_service_tests "${tests}/test_main.cpp" test_services.cpp)
+add_executable(nxrt_posix_service_tests "${tests}/test_main.cpp" test_services.cpp test_applets.cpp)
 target_link_libraries(nxrt_posix_service_tests PRIVATE nxrt_android_core)
 target_include_directories(nxrt_posix_service_tests PRIVATE "${tests}")
 target_compile_definitions(nxrt_posix_service_tests PRIVATE NXRT_TEST_ASSET_FREE
   NXRT_TEST_FONT_DIR="${CMAKE_CURRENT_LIST_DIR}/../../../runtime/assets/fonts")
 target_compile_options(nxrt_posix_service_tests PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
 add_test(NAME services COMMAND nxrt_posix_service_tests services)
-set_tests_properties(services PROPERTIES TIMEOUT 30)
+add_test(NAME applets COMMAND nxrt_posix_service_tests applets)
+set_tests_properties(services applets PROPERTIES TIMEOUT 30)
