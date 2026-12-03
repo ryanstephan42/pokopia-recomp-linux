@@ -1499,7 +1499,7 @@ NXTEST(real_applet_proxy_exposes_focus_and_rejects_unported_controls) {
 
 NXTEST(real_addon_inventory_is_empty_and_mounts_are_not_faked) {
     fresh();
-    nxrt::services::register_aoc_service();
+    nxrt::services::register_aoc_service(nxrt::services::AddOnContentInventory::Empty);
     const uint32_t addon = get_service(connect("sm:"), "aoc:u");
     Buf b;
     CHECK_EQ(send_msg(b, addon, cmif(2)), 0u);
@@ -1511,13 +1511,58 @@ NXTEST(real_addon_inventory_is_empty_and_mounts_are_not_faked) {
     const auto event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(reply.msg.copy[0]);
     CHECK(event && !event->signaled());
 #ifndef _WIN32
-    CHECK_EQ(send_msg(b, addon, cmif(7)), 0u);
-    CHECK_EQ(result_of(reply_of(b)), nxrt::kernel::kNotImplemented);
+    CHECK_EQ(send_msg(b, addon, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    GuestPage page;
+    REQUIRE(page.addr != 0 && page.addr < kAddr39);
+    auto* sentinel = reinterpret_cast<uint8_t*>(page.addr);
+    std::fill_n(sentinel, 16, 0x5a);
+    auto list = cmif(3, pack(int32_t{0}, int32_t{4}, uint64_t{0}));
+    list.recv.push_back({page.addr, 16, 0});
+    CHECK_EQ(send_msg(b, addon, list), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    CHECK_EQ(at32(reply_of(b).msg.raw, 16), 0u);
+    CHECK(std::all_of(sentinel, sentinel + 16, [](auto value) { return value == 0x5a; }));
+    const auto handles = nxrt::kernel::handle_count();
+    for (const uint32_t command : {6u, 7u, 11u, 12u, 200u}) {
+        CHECK_EQ(send_msg(b, addon, cmif(command)), 0u);
+        const auto refused = reply_of(b);
+        CHECK_EQ(result_of(refused), nxrt::kernel::kNotImplemented);
+        CHECK(refused.msg.move.empty() && refused.msg.copy.empty());
+    }
+    CHECK_EQ(send_msg(b, addon, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(b)), 0u);
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
 #endif
     CHECK(nxrt::ipc::stub_names_requested().empty());
 }
 
 #ifndef _WIN32
+NXTEST(addon_inventory_policy_is_explicit_and_registration_scoped) {
+    fresh();
+    nxrt::services::register_aoc_service();
+    const auto unknown = get_service(connect("sm:"), "aoc:u");
+    Buf wire;
+    for (const auto command : {0u, 1u, 2u, 3u, 50u}) {
+        CHECK_EQ(send_msg(wire, unknown, cmif(command)), 0u);
+        const auto refused = reply_of(wire);
+        CHECK_EQ(result_of(refused), nxrt::kernel::kNotImplemented);
+        CHECK(refused.msg.copy.empty() && refused.msg.move.empty());
+    }
+    nxrt::services::register_aoc_service(nxrt::services::AddOnContentInventory::Empty);
+    const auto empty = get_service(connect("sm:"), "aoc:u");
+    CHECK_EQ(send_msg(wire, empty, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), 0u);
+    CHECK_EQ(send_msg(wire, unknown, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+    nxrt::services::register_aoc_service();
+    const auto unconfigured = get_service(connect("sm:"), "aoc:u");
+    CHECK_EQ(send_msg(wire, unconfigured, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+    CHECK_EQ(send_msg(wire, empty, cmif(50)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), 0u);
+}
+
 NXTEST(account_client_initialization_does_not_enable_inherited_account_stubs) {
     fresh();
     nxrt::services::register_account_service();

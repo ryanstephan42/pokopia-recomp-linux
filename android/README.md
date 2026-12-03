@@ -28,6 +28,17 @@ backed by actual host UTC and monotonic clocks. This port explicitly supports
 UTC calendar rules only; a different configured zone fails registration rather
 than silently substituting UTC. No firmware timezone database is accessed.
 
+POSIX `register_aoc_service(AddOnContentInventory::Empty)` explicitly selects an
+empty, never-mounted add-on inventory as **port/user policy**, not recovered
+Horizon semantics or discovered game metadata. Under that policy only, AOC50
+answers no known mounted-content error and count/list queries return zero
+without writing an output array. Default `Unknown` refuses those queries.
+The selection is scoped to each registration; it can be replaced without
+silently changing existing sessions. Add-on prepare/mount/unmount operations
+remain refused, and no content opening, purchase, ownership or save support is
+enabled. Windows retains its existing behavior. An embedding must make and
+document the explicit choice rather than infer it from missing host features.
+
 POSIX service shared memory uses owned memfd backing with coherent, independently
 unmapped guest views (`MapSharedMemory`/`UnmapSharedMemory`), a stable server
 primary, and actual host page protections. Clock views are read-only; invalid

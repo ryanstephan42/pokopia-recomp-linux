@@ -31,7 +31,10 @@ void register_all();
 void register_log_service();
 // Registers the applet manager; POSIX rejects unsupported platform controls, saves and library applets.
 void register_am();
-void register_aoc_service();
+// POSIX policy, not recovered Horizon semantics or discovered application metadata.
+// Only an explicitly Empty inventory permits mount-status success; no add-on mounts are enabled.
+enum class AddOnContentInventory { Unknown, Empty };
+void register_aoc_service(AddOnContentInventory inventory = AddOnContentInventory::Unknown);
 // Registers only the pctl factory aliases, not unrelated offline network services.
 void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.

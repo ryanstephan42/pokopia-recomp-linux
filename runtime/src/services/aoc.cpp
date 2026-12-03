@@ -49,14 +49,30 @@ std::shared_ptr<Service> contents_manager() {
         s.add_cmd(0, "RequestContentsAuthorizationToken", refuse(kNotConnected, "RequestContentsAuthorizationToken"));
     });
 }
-std::shared_ptr<Service> manager() {
-    return make_iface("IAddOnContentManager", [](Service& s) {
-        const Handler count = [](Request&, Response& rsp) -> uint32_t { rsp.push<int32_t>(0); return 0; };
-        const Handler list = [](Request& req, Response& rsp) -> uint32_t {
-            const auto buffer = req.out_buf(0);
-            if (buffer.addr && buffer.size) std::memset(buf_mut(buffer), 0, static_cast<size_t>(buffer.size));
+std::shared_ptr<Service> manager(AddOnContentInventory inventory) {
+    return make_iface("IAddOnContentManager", [inventory](Service& s) {
+        const Handler status = [inventory](Request&, Response&) -> uint32_t {
+            if (inventory == AddOnContentInventory::Empty) return 0;
+            NXLOG_W("aoc", "add-on inventory port policy unknown; mount status refused");
+            return kernel::kNotImplemented;
+        };
+        const Handler count = [status](Request& req, Response& rsp) -> uint32_t {
+#ifndef _WIN32
+            const auto result = status(req, rsp);
+            if (result) return result;
+#else
+            (void)req;
+            (void)status;
+#endif
             rsp.push<int32_t>(0);
             return 0;
+        };
+        const Handler list = [count](Request& req, Response& rsp) -> uint32_t {
+#ifdef _WIN32
+            const auto buffer = req.out_buf(0);
+            if (buffer.addr && buffer.size) std::memset(buf_mut(buffer), 0, static_cast<size_t>(buffer.size));
+#endif
+            return count(req, rsp);
         };
         s.add_cmd(0, "CountAddOnContentByApplicationId", count);
         s.add_cmd(1, "ListAddOnContentByApplicationId", list);
@@ -88,7 +104,11 @@ std::shared_ptr<Service> manager() {
             rsp.push<uint8_t>(0);
             return 0;
         });
+#ifdef _WIN32
         s.add_cmd(50, "CheckAddOnContentMountStatus", control("CheckAddOnContentMountStatus"));
+#else
+        s.add_cmd(50, "CheckAddOnContentMountStatus", status);
+#endif
         const Handler purchase = [](Request&, Response& rsp) -> uint32_t { rsp.push_object(purchase_manager()); return 0; };
         s.add_cmd(100, "CreateEcPurchasedEventManager", purchase);
         s.add_cmd(101, "CreatePermanentEcPurchasedEventManager", purchase);
@@ -101,9 +121,10 @@ std::shared_ptr<Service> manager() {
     });
 }
 }
-void register_aoc_service() {
-    NXLOG_I("aoc", "registering isolated empty add-on inventory; no content or purchase source is mounted");
-    add("aoc:u", [] { return manager(); });
+void register_aoc_service(AddOnContentInventory inventory) {
+    NXLOG_I("aoc", "add-on inventory port/user policy=%s; no content or purchase source mounted",
+            inventory == AddOnContentInventory::Empty ? "explicitly empty, never mounted" : "unknown");
+    add("aoc:u", [inventory] { return manager(inventory); });
 }
 void aoc_reset() {
     events().changed.clear();
