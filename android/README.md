@@ -8,6 +8,11 @@ IPC wire encoder/decoder used by the runtime. It does not use Wine, proprietary
 assets, generated game code, or a substitute hello-world implementation.
 The memory target implements the real `nxrt::mem` API using Android/Linux virtual memory.
 
+The separate [external-input packager](private/README.md) can build an experimental
+ARM64 APK from explicitly supplied user-owned NSOs and a genuine external
+embedding. It supplies no default game launcher or game data, and packaging is
+not evidence of game startup.
+
 The [production NVN/Vulkan target](graphics/README.md) also builds the real
 guest entrypoints, command replay, pipelines and native-window presentation.
 Its asset-free proof exercises actual clear/readback, buffer shadow-copy
