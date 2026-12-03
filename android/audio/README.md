@@ -198,3 +198,28 @@ This checks one stream and one pause/resume cycle, not disconnect recovery,
 route changes, sustained low latency, guest HIPC/DSP integration, audible sound,
 or physical hardware. Cross-compilation alone is not Android runtime evidence;
 only an actual successful run supplies the bounded framework-output proof.
+
+### Verified emulator execution
+
+The native x86_64 executable passed on the isolated API34 emulator with host
+speaker output disabled. Both muted intervals were consumed: 9,600 frames
+accepted, 240 inactive frames deliberately rejected, a stable 150-ms paused
+window, genuine device-clock progress after resume and normal shutdown.
+The two finite-input starvation episodes are expected, not a performance result.
+This is actual Bionic/AAudio execution, not ARM64 phone or audible-output evidence.
+
+After building this probe and `android/input` for x86_64, the combined runner is:
+
+```sh
+python android/run_emulator_io_proof.py \
+  --serial emulator-5580 --adb-port 5163 --sdk /path/to/Android/Sdk
+```
+
+Supply an already-running, explicitly owned emulator and dedicated ADB server;
+the runner refuses physical serials, default port5037 and non-QEMU/non-x86_64
+targets. It runs only the two asset-free executables in a unique writable
+temporary directory, stops at failure, saves local logs under ignored
+`android/build/platform-io-proof`, and removes its named remote files.
+It does not install an APK, grant permissions or access game data.
+Keep the emulator lifetime under `flock /tmp/pokopia-heavy.lock`; its owner must
+stop it after the bounded run and confirm the exact owned ports/lock are released.

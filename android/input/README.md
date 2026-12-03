@@ -129,6 +129,14 @@ deactivation/revision activation and sampling. The NDK build compiles
 and links ARM64 HID/input and compiles JNI. Neither command launches an emulator,
 discovers devices, reads private game data or proves physical gamepad I/O.
 
+The same production HIPC/shared-memory probe has also passed as a **native
+x86_64 Bionic executable on the isolated API34 emulator**, using synthetic
+events. This does not establish Java event delivery, physical controllers,
+touch, ARM64 execution or gameplay. Build with the NDK command above using
+`-DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-29` and build directory
+`android/build/input-x86_64`. The bounded combined runner and transport
+requirements are documented in [the audio component](../audio/README.md#verified-emulator-execution).
+
 ## Public ABI references
 
 - [libnx hid.h](https://github.com/switchbrew/libnx/blob/master/nx/include/switch/services/hid.h):
