@@ -1554,6 +1554,21 @@ NXTEST(account_client_initialization_does_not_enable_inherited_account_stubs) {
     CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidState);
     CHECK_EQ(send_msg(wire, other, cmif(150)), 0u);
     CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+    for (const bool locked : {false, true}) {
+        nxrt::services::register_account_service(locked);
+        const uint32_t configured = get_service(sm, "acc:u0");
+        CHECK_EQ(send_msg(wire, configured, cmif(150)), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidState);
+        auto initialize = cmif(160, pack(uint64_t{0}));
+        initialize.has_pid = true;
+        CHECK_EQ(send_msg(wire, configured, initialize), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), 0u);
+        CHECK_EQ(send_msg(wire, configured, cmif(150)), 0u);
+        const auto reply = reply_of(wire);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK_EQ(at32(reply.msg.raw, 16), locked ? 1u : 0u);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+    }
 }
 
 NXTEST(account_client_rejects_truncated_pid_placeholder_without_initializing) {
