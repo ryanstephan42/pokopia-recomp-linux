@@ -35,9 +35,11 @@ project venv (`tools\.venv`) for the scripts.
 When serializing Linux builds with `flock`, disable build servers for that
 invocation (`DOTNET_CLI_USE_MSBUILD_SERVER=0`, `MSBUILDDISABLENODEREUSE=1`) and
 pass `-nodeReuse:false -p:UseSharedCompilation=false` to `dotnet build`.
-Run the same SDK's `dotnet build-server shutdown` before releasing the lock.
-Otherwise idle MSBuild/compiler servers can inherit the lock descriptor and
-keep every other worker blocked after the visible build has finished.
+Verify that job-owned processes released the lock descriptor after the build.
+Idle MSBuild/compiler servers can otherwise retain it after the visible build
+has finished. Cleanup must target freshly verified job-owned processes or
+demonstrably isolated servers: a same-SDK `dotnet build-server shutdown` can
+affect unrelated same-user builds and is not job-scoped.
 Use process-scoped settings, not shared developer configuration.
 
 ## Use
