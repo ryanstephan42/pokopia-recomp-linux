@@ -58,7 +58,19 @@ Stand-in corpus to translator input: `scripts\dksh_to_corpus.py <dksh dir> --out
 - Stage comes from the SPH (vertex, tessellation, geometry, pixel); compute also from control +0x714 = 5, so DKSH-derived blocks work.
 - `spirv-val` target defaults to `vulkan1.3`; the executable is found through `VULKAN_SDK` or `PATH`.
 - Extra post-pass: `OpCapability MultiViewport` when a module decorates `ViewportIndex` without a capability (`docs/debug/001.md`).
+- Vulkan SPIR-V declares `Float64`, `ImageGatherExtended` and `DrawParameters` when emitting a double type, an extended gather offset array or a corresponding draw built-in. A desktop host profile alone does not require the device to enable them. Existing loose or packed caches must be retranslated to get this change.
 - Sources are staged into `third_party\` so `refs\` stays read-only.
+
+### Offline Vulkan capability census
+
+`scripts/audit_spirv.cpp` counts validated single-entry-point harness modules, not game draws. It prints aggregate stage, type, capability, extension, execution-mode, subgroup, descriptor, storage format, declared block size and selected active built-in counts. Each module counts at most once per tag. Descriptor totals include declared arrays and the support UBO; uniform sizes are declarations, not measurements of runtime reads. Missing tags have a count of zero. Binding collisions are within one module, not across a linked pipeline.
+
+```sh
+c++ -std=c++20 -O2 tools/shaders/scripts/audit_spirv.cpp -lspirv-cross-core -o work/audit_spirv
+work/audit_spirv /private/validated-modules
+```
+
+Requires the SPIRV-Cross development headers and core library. For resumable batches, pass `-` and feed one validated `.spv` path per line on stdin; the resulting counts are additive for disjoint lists. Keep paths, `results.tsv` and binaries private. A missing SPIR-V interlock declaration is not evidence that the guest never required ordering: the offline accessor disables native interlock. Likewise, a subgroup instruction without an explicit size can still rely on the guest warp width of 32.
 
 ## Stand-in corpus
 

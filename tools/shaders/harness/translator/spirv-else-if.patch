@@ -3,10 +3,38 @@ Without this, the false edge of the If before an ElseIf goes straight to the mer
 ElseIf/Else after it becomes unreachable code. See docs/nvn/TRANSLATOR.md, "else if chains".
 Applied at build time by translator/Ryujinx.Graphics.Shader.csproj to a copy in private/build; the
 checkout in private/third_party stays untouched. The Ryujinx code in the context lines is MIT.
+Also defer optional capabilities to the instructions, types and built-ins that need them.
 
 --- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
 +++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
-@@ -311,6 +311,33 @@
+@@ -51,6 +51,5 @@
+             context.AddCapability(Capability.GroupNonUniformShuffle);
+             context.AddCapability(Capability.GroupNonUniformVote);
+             context.AddCapability(Capability.ImageBuffer);
+-            context.AddCapability(Capability.ImageGatherExtended);
+             context.AddCapability(Capability.ImageQuery);
+             context.AddCapability(Capability.SampledBuffer);
+@@ -58,8 +57,3 @@
+-            if (parameters.HostCapabilities.SupportsShaderFloat64)
+-            {
+-                context.AddCapability(Capability.Float64);
+-            }
+-
+             if (parameters.Definitions.TransformFeedbackEnabled && parameters.Definitions.LastInVertexPipeline)
+             {
+                 context.AddCapability(Capability.TransformFeedback);
+@@ -94,10 +88,6 @@
+             {
+                 context.AddCapability(Capability.Tessellation);
+             }
+-            else if (parameters.Definitions.Stage == ShaderStage.Vertex)
+-            {
+-                context.AddCapability(Capability.DrawParameters);
+-            }
+
+             if (context.Definitions.Stage != ShaderStage.Fragment &&
+                 context.Definitions.Stage != ShaderStage.Geometry &&
+@@ -311,6 +301,33 @@
  
              context.LoopTargets = loopTargets;
  
@@ -40,7 +68,7 @@ checkout in private/third_party stays untouched. The Ryujinx code in the context
              visitor.BlockEntered += (sender, e) =>
              {
                  AstBlock mergeBlock = e.Block.Parent;
-@@ -320,7 +347,7 @@
+@@ -320,7 +337,7 @@
                      AstBlock ifTrueBlock = e.Block;
                      AstBlock ifFalseBlock;
  
@@ -49,7 +77,7 @@ checkout in private/third_party stays untouched. The Ryujinx code in the context
                      {
                          ifFalseBlock = nextBlock;
                      }
-@@ -334,6 +361,23 @@
+@@ -334,6 +351,23 @@
                      context.SelectionMerge(context.GetNextLabel(mergeBlock), SelectionControlMask.MaskNone);
                      context.BranchConditional(condition, context.GetNextLabel(ifTrueBlock), context.GetNextLabel(ifFalseBlock));
                  }
@@ -73,7 +101,7 @@ checkout in private/third_party stays untouched. The Ryujinx code in the context
                  else if (e.Block.Type == AstBlockType.DoWhile)
                  {
                      SpvInstruction continueTarget = context.Label();
-@@ -378,7 +422,7 @@
+@@ -378,7 +412,7 @@
  
                          if (!lastIsCf)
                          {
@@ -82,7 +110,7 @@ checkout in private/third_party stays untouched. The Ryujinx code in the context
                          }
                      }
  
-@@ -386,9 +430,22 @@
+@@ -386,9 +420,22 @@
                          (nextBlock.Type == AstBlockType.Else ||
                           nextBlock.Type == AstBlockType.ElseIf);
  
