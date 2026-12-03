@@ -36,6 +36,11 @@ bool backend_installed();
 // Call while owning the backend lifetime, after honoring the platform's surface generation.
 // Requires a live swapchain and initialized production present pass; not game/shader compatibility.
 bool backend_can_present();
+// Non-guest control worker only, owning backend lifetime: first suspend/acknowledge all
+// guests and stop every other submit/re-present producer. Drains earlier queued/GPU work
+// and runs the surface transition on the production render worker. Does not resume guests.
+bool backend_surface_control(const std::function<bool(gfx::Renderer&, std::string&)>& transition,
+                             std::string& error);
 // Writes the on-disk caches (the pipeline cache) now. For the paths that end the process without shutting the back end down (window closed).
 void backend_flush_caches();
 // Shows the game's last frame again (with the overlay on top) when the game has not presented for 50 ms and no present is queued. For while

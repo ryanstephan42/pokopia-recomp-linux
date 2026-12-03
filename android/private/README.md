@@ -86,6 +86,56 @@ The link helper does not promise rollback of partial registration. No guest
 code may run between its registration steps. A caller-supplied embedding is
 trusted native build input, **not sandboxed or automatically audited**.
 
+## Retained native-window and telemetry seams
+
+`embedding.h` exposes `WindowMailbox`/`SurfaceHandoff` from
+[`window/window_handoff.h`](window/window_handoff.h). Their libraries and
+`nxrt_android_telemetry` are linked by `nxrt_external_contract`; no default
+Activity or private SDK hooks are supplied.
+
+Claim a mailbox owner token for each Activity instance. Publish a complete
+window/resumed/focused snapshot through that token; use `take_native_window`
+to consume the reference from `ANativeWindow_fromSurface`. The mailbox retains
+the requested window, and worker snapshots retain their own reference. Late
+publications/destruction from an old Activity cannot revoke its replacement.
+Each publication revokes readiness immediately; UI publication never waits
+for Vulkan or guest acknowledgement. Release obsolete worker snapshots.
+
+The existing **single non-guest control executor** remains the only lifecycle
+authority. Publish inactive/deactivate audio, request guest suspension and
+successfully `wait_suspended` off the UI thread, then drain every independent
+render/present producer. A lifecycle acknowledgement cannot account for
+unregistered embedding-owned threads. Read the latest request and call
+`SurfaceHandoff::apply(request, renderer, error)`. With the production NVN
+backend installed, invoke it inside `nvn::backend_surface_control`: that API
+drains earlier render-queue/GPU work and executes the transition on the real
+render worker, rather than racing that worker from the controller. It refuses an unacknowledged
+gate, suspends WSI, explicitly transfers the window, resumes the same Renderer,
+and acknowledges only a successful current generation. `Superseded` is not
+permission to resume: process the newer request while still suspended. Failure
+is explicit and leaves readiness revoked.
+
+For initial bootstrap only, pass a null Renderer to attach the initial window.
+`Attached` is **not readiness**: create the real Device/Renderer and then call
+`acknowledge_initial`. Pause/surface destruction returns `Suspended`, not quit.
+Only the existing controller restores host/audio state after a current `Ready`
+result. Combine mailbox active/current-ack readiness with production
+`backend_can_present`; the mailbox alone does not establish a game frame.
+Never destroy a Device or guest mappings under running producers.
+
+Include `nxrt/memory_telemetry.h` and own a `telemetry::MemorySampler` in the
+embedding. At explicit milestones call
+`sampler.sample("first-frame", device, gfx::decoded_texture_memory_stats(), true)`
+and format with `telemetry::format_memory_snapshot`. Ordinary calls are
+rate-limited; forced milestone calls are deliberate. Keep the Device alive
+during sampling. Missing PSS/driver data remains unavailable; driver and
+estimated GPU budgets are labeled separately. Decoded logical sizes and CPU
+working peaks are not complete process/GPU residency. On UMA these figures
+overlap RSS/PSS and **must not be added as independent RAM totals**.
+
+For build-only private phone handoffs and still-required permissions, see
+[`PHONE_TEST.md`](PHONE_TEST.md). Preparation never authorizes or contacts a phone.
+
 Verification used four explicitly named copies of the repository's own
 handcrafted IPC NSO and a non-running test embedding, not game executables:
 ARM64 compilation/link, retained production NVN/HID symbols, required generated

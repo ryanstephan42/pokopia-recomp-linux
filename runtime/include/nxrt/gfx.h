@@ -146,6 +146,17 @@ struct DeviceLimitsExt {
 struct DeviceLossListener;
 using DeviceLossSubscription = std::shared_ptr<const DeviceLossListener>;
 
+// Tight logical pixels/blocks, NOT Vulkan allocations or independent RAM totals.
+struct DecodedTextureMemory {
+    bool available = true;
+    uint64_t images = 0, source_bytes = 0, output_bytes = 0, output_high_water = 0;
+    // Output buffers while CPU preparation is executing; excludes retained results,
+    // source untile buffers, codec scratch, staging, and driver allocations.
+    uint64_t cpu_working_bytes = 0, cpu_working_high_water = 0, cpu_output_cumulative = 0;
+};
+// Thread-safe value snapshot; provided by the NVN backend, no live object pointers.
+DecodedTextureMemory decoded_texture_memory_stats();
+
 class Device {
 public:
     // Creates instance, device and allocator. Returns null and fills *error on failure. Needs platform::init() and a window
@@ -208,7 +219,23 @@ public:
     void set_name(VkObjectType type, uint64_t handle, const char* name);     // VK_EXT_debug_utils, no-op without it
 
     // Live allocation counters of the allocator (for leak checks).
-    struct MemoryStats { uint64_t allocations = 0, blocks = 0, bytes = 0; };
+    struct HeapMemoryStats {
+        uint32_t index = 0;
+        bool device_local = false, host_visible = false;
+        uint64_t size = 0, allocation_bytes = 0, block_bytes = 0;
+        // VMA estimates/heuristics, even when informed by EXT_memory_budget.
+        uint64_t estimated_usage = 0, estimated_budget = 0;
+        // Unmodified driver gauges; zero budget means unavailable, not zero capacity.
+        bool driver_available = false;
+        uint64_t driver_usage = 0, driver_budget = 0;
+    };
+    struct MemoryStats {
+        bool available = false, memory_budget_enabled = false;
+        uint64_t allocations = 0, blocks = 0, bytes = 0, block_bytes = 0;
+        std::vector<HeapMemoryStats> heaps;
+    };
+    // Explicit, bounded O(memory heaps) snapshot. Not a process residency measurement.
+    // On UMA these allocations overlap RSS/PSS: never add them as independent RAM.
     MemoryStats memory_stats();
 
     struct Impl;                          // implementation detail (vk_device.cpp)
@@ -233,6 +260,7 @@ private:
     bool device_lost_ = false;
     std::vector<std::weak_ptr<const DeviceLossListener>> loss_listeners_;
     VmaAllocator vma_ = nullptr;
+    bool memory_budget_enabled_ = false;
     VkPhysicalDeviceProperties props_ = {};
     DeviceFeatures features_;
     DeviceLimitsExt limits_;

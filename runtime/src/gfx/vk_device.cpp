@@ -561,6 +561,8 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkPhysicalDevicePresentIdFeaturesKHR apid = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
     VkPhysicalDeviceAntiLagFeaturesAMD aal = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
     std::vector<const char*> dev_exts;
+    memory_budget_enabled_ = has_dext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (memory_budget_enabled_) dev_exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     void* chain = nullptr;
     auto add_ext = [&](const char* name, void* feat_struct) {
         if (!has_dext(name)) return false;
@@ -726,6 +728,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     aci.instance = instance_;
     aci.vulkanApiVersion = VK_API_VERSION_1_3;
     aci.pVulkanFunctions = &vf;
+    if (memory_budget_enabled_) aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     r = vmaCreateAllocator(&aci, &vma_);
     if (r != VK_SUCCESS) return fail("vmaCreateAllocator failed (" + std::to_string(r) + ")");
     register_vma_gauges(vma_, props_.deviceType);
@@ -1088,12 +1091,43 @@ void Device::wait_idle() {
 }
 
 Device::MemoryStats Device::memory_stats() {
-    VmaTotalStatistics st;
-    vmaCalculateStatistics(vma_, &st);
     MemoryStats m;
-    m.allocations = st.total.statistics.allocationCount;
-    m.blocks = st.total.statistics.blockCount;
-    m.bytes = st.total.statistics.allocationBytes;
+    if (!vma_) return m;
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(vma_, budgets);
+    const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+    vmaGetMemoryProperties(vma_, &properties);
+    if (!properties) return m;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 raw{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    if (memory_budget_enabled_) {
+        raw.pNext = &driver;
+        vkGetPhysicalDeviceMemoryProperties2(physical_, &raw);
+    }
+    m.available = true;
+    m.memory_budget_enabled = memory_budget_enabled_;
+    for (uint32_t i = 0; i < properties->memoryHeapCount; ++i) {
+        const auto& b = budgets[i];
+        HeapMemoryStats h;
+        h.index = i;
+        h.device_local = properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+        for (uint32_t j = 0; j < properties->memoryTypeCount; ++j)
+            if (properties->memoryTypes[j].heapIndex == i &&
+                (properties->memoryTypes[j].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) h.host_visible = true;
+        h.size = properties->memoryHeaps[i].size;
+        h.allocation_bytes = b.statistics.allocationBytes;
+        h.block_bytes = b.statistics.blockBytes;
+        h.estimated_usage = b.usage;
+        h.estimated_budget = b.budget;
+        h.driver_available = memory_budget_enabled_ && driver.heapBudget[i] != 0;
+        h.driver_usage = driver.heapUsage[i];
+        h.driver_budget = driver.heapBudget[i];
+        m.allocations += b.statistics.allocationCount;
+        m.blocks += b.statistics.blockCount;
+        m.bytes += h.allocation_bytes;
+        m.block_bytes += h.block_bytes;
+        m.heaps.push_back(h);
+    }
     return m;
 }
 

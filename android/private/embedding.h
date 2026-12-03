@@ -5,6 +5,7 @@
 #include <nxrecomp/ctx.h>
 #include <span>
 #include <string>
+#include "window/window_handoff.h"
 
 namespace nxrt::external {
 struct ModuleSpec {

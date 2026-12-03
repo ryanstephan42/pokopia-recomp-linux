@@ -7,14 +7,19 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #include "platform_window.h"
 #include "slice.h"
+#include "window_handoff.h"
 #include "nxrt/config.h"
+#include "nxrt/lifecycle.h"
+#include "nxrt/memory_telemetry.h"
 #ifdef NXRT_ANDROID_GUEST_PROBE
 #include "guest_scene.h"
 #include "nvn_app.h"
+#include "nxrt/nvn_backend.h"
 #endif
 
 namespace {
@@ -30,14 +35,12 @@ public:
             changed_.notify_one();
         }
         worker_.join();
-        if (requested_) ANativeWindow_release(requested_);
     }
 
     // Takes the caller's ANativeWindow_fromSurface reference; never waits for GPU work.
-    void surface(ANativeWindow* window) {
+    void surface(nxrt::external::NativeWindow window) {
         std::lock_guard lock(mutex_);
-        if (requested_) ANativeWindow_release(requested_);
-        requested_ = window;
+        requested_ = std::move(window);
         changed_locked();
     }
 
@@ -55,7 +58,8 @@ public:
 
 private:
     void changed_locked() {
-        ++generation_;
+        mailbox_.publish(owner_, requested_, active_, active_);
+        generation_ = mailbox_.snapshot().generation;
         status_ = "NOT_READY: surface/lifecycle transition\nGuest NVN readiness: false";
         changed_.notify_one();
     }
@@ -80,22 +84,19 @@ private:
         uint64_t handled = 0;
         uint64_t device_creates = 0, renderer_creates = 0;
         for (;;) {
-            ANativeWindow* window = nullptr;
-            bool active = false;
+            nxrt::external::WindowRequest request;
             uint64_t generation;
             {
                 std::unique_lock lock(mutex_);
                 changed_.wait(lock, [&] { return stop_ || generation_ != handled; });
                 if (stop_) break;
                 generation = handled = generation_;
-                active = active_;
-                window = requested_;
-                if (window) ANativeWindow_acquire(window);
+                request = mailbox_.snapshot();
             }
             std::string error;
-            if (renderer && !renderer->suspend_surface(&error)) {
-                if (window) ANativeWindow_release(window);
-                publish(generation, "FAIL: retained surface suspension: " + error, true);
+            const auto suspension = nxrt::lifecycle::set_suspended(true);
+            if (!nxrt::lifecycle::wait_suspended(suspension, 5000)) {
+                publish(generation, "FAIL: guest quiescence acknowledgement timed out", true);
                 continue;
             }
             if (!renderer) {
@@ -107,32 +108,37 @@ private:
                 device.reset();
 #endif
             }
-            if (!nxrt::android_gfx::detach_window(&error)) {
-                if (window) ANativeWindow_release(window);
-                publish(generation, "FAIL: native surface teardown: " + error, true);
+            using nxrt::external::WindowTransition;
+            auto transition = WindowTransition::Failed;
+#ifdef NXRT_ANDROID_GUEST_PROBE
+            if (renderer) {
+                if (!nxrt::nvn::backend_surface_control([&](nxrt::gfx::Renderer& owned, std::string& detail) {
+                        transition = handoff_.apply(request, &owned, detail);
+                        return transition != WindowTransition::Failed;
+                    }, error)) {
+                    publish(generation, "FAIL: production render-worker window barrier: " + error, true);
+                    continue;
+                }
+            } else {
+                transition = handoff_.apply(request, nullptr, error);
+            }
+#else
+            transition = handoff_.apply(request, renderer.get(), error);
+#endif
+            if (transition == WindowTransition::Superseded) continue;
+            if (transition == WindowTransition::Failed) {
+                publish(generation, "FAIL: quiescent window handoff: " + error, true);
                 continue;
             }
-            if (!window || !active) {
-                if (window) ANativeWindow_release(window);
+            if (transition == WindowTransition::Suspended) {
                 publish(generation, "PAUSED: presentation suspended; renderer/device retained\nGuest NVN readiness: false");
                 continue;
             }
 #ifdef NXRT_ANDROID_GUEST_PROBE
-            const int width = ANativeWindow_getWidth(window), height = ANativeWindow_getHeight(window);
+            const int width = ANativeWindow_getWidth(request.window.get()), height = ANativeWindow_getHeight(request.window.get());
 #endif
-            const bool attached = nxrt::android_gfx::attach_window(window, &error);
-            ANativeWindow_release(window);
-            if (!attached) {
-                publish(generation, "FAIL: native window: " + error, true);
-                continue;
-            }
             const bool initializing = !renderer;
-            if (renderer) {
-                if (!renderer->resume_surface(&error)) {
-                    publish(generation, "FAIL: retained surface restoration: " + error, true);
-                    continue;
-                }
-            } else {
+            if (initializing) {
 #ifdef NXRT_ANDROID_GUEST_PROBE
                 guest = std::make_unique<nvnapp::App>();
                 nvnapp::App::Opts options;
@@ -174,7 +180,15 @@ private:
                     continue;
                 }
 #endif
+                const auto acknowledged = handoff_.acknowledge_initial(request, *renderer, error);
+                if (acknowledged == WindowTransition::Superseded) continue;
+                if (acknowledged != WindowTransition::Ready) {
+                    publish(generation, "FAIL: initial backend acknowledgement: " + error, true);
+                    continue;
+                }
             }
+            if (!mailbox_.current(request) || !mailbox_.status().ready) continue;
+            nxrt::lifecycle::set_suspended(false);
 #ifdef NXRT_ANDROID_GUEST_PROBE
             if (!(initializing ? nxrt::android_gfx::check_guest_nvn(*guest, &error) :
                                  nxrt::android_gfx::check_guest_present(*guest, *present_command, &error))) {
@@ -189,6 +203,13 @@ private:
             }
 #endif
             const auto& features = device->features();
+            const auto memory = memory_sampler_.sample("owned-synthetic-present",
+#ifdef NXRT_ANDROID_GUEST_PROBE
+                                                       device, nxrt::gfx::decoded_texture_memory_stats(),
+#else
+                                                       device.get(), {},
+#endif
+                                                       true);
             std::ostringstream report;
             report <<
 #ifdef NXRT_ANDROID_GUEST_PROBE
@@ -212,6 +233,7 @@ private:
                    << " int64=" << features.shader_int64 << " geometry=" << features.geometry_shader
                    << "\ninterlock=" << features.fragment_shader_interlock
                    << " external_host_memory=" << features.external_memory_host
+                   << '\n' << nxrt::telemetry::format_memory_snapshot(memory)
 #ifdef NXRT_ANDROID_GUEST_PROBE
                    << "\nGame shaders/NVN2/game graphics boot: unverified"
 #else
@@ -229,11 +251,16 @@ private:
 #endif
         std::string error;
         nxrt::android_gfx::detach_window(&error);
+        nxrt::lifecycle::set_suspended(false);
     }
 
     std::mutex mutex_;
     std::condition_variable changed_;
-    ANativeWindow* requested_ = nullptr;
+    nxrt::external::WindowMailbox mailbox_;
+    nxrt::external::SurfaceHandoff handoff_{mailbox_};
+    uint64_t owner_ = mailbox_.claim();
+    nxrt::external::NativeWindow requested_;
+    nxrt::telemetry::MemorySampler memory_sampler_;
     bool active_ = false, stop_ = false;
     uint64_t generation_ = 0;
     std::string status_ = "WAITING: Android native surface\nGuest NVN readiness: false";
@@ -259,11 +286,20 @@ Java_org_pokopia_graphics_MainActivity_configureStorage(JNIEnv* env, jclass, jst
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_pokopia_graphics_MainActivity_publishSurface(JNIEnv* env, jclass, jobject surface) {
-    ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
-    if (surface && !window) {
-        __android_log_write(ANDROID_LOG_ERROR, tag, "FAIL: ANativeWindow_fromSurface returned null");
+    try {
+        auto window = nxrt::external::take_native_window(surface ? ANativeWindow_fromSurface(env, surface) : nullptr);
+        if (surface && !window) {
+            controller().surface({});
+            throw std::runtime_error("ANativeWindow_fromSurface returned null");
+        }
+        controller().surface(std::move(window));
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, tag, "FAIL: window publication: %s", error.what());
+        if (!env->ExceptionCheck()) {
+            const auto type = env->FindClass("java/lang/IllegalStateException");
+            if (type) env->ThrowNew(type, error.what());
+        }
     }
-    controller().surface(window);
 }
 
 extern "C" JNIEXPORT void JNICALL

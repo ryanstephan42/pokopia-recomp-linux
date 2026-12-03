@@ -446,3 +446,76 @@ The adapter/BC decoder fixture suite also passed ASan/UBSan (the pinned static
 ASTC library in that check was the normal Release build). The complete
 `pokopia_graphics` guest/NVN shared library cross-linked for Android 28,
 ARM64-v8a with NDK `28.1.13356709`; this is a build result, not a phone run.
+
+### Explicit memory milestones
+
+The reusable `nxrt_android_telemetry` CMake target exports
+`nxrt/memory_telemetry.h`. Native embedding can own a `MemorySampler` and call:
+
+```cpp
+auto snapshot = sampler.sample("first-frame", device,
+    nxrt::gfx::decoded_texture_memory_stats(), true);
+auto text = nxrt::telemetry::format_memory_snapshot(snapshot);
+```
+
+`device` is a borrowed `nxrt::gfx::Device*`; synchronize its lifetime with the
+call. Link `nxrt_android_nvn` for the decoded-texture snapshot function.
+Pass `nullptr`/omit decoded statistics when those components are unavailable.
+`force=true` requests an explicit milestone, including before/after graphics
+startup; ordinary calls reuse the entire previous snapshot for one second,
+retaining its original milestone/timestamp and setting `cached=true`.
+No watcher, background thread, automatic frame-loop sampling, guest memory
+read, ADB, or external-process collection is introduced.
+
+The bounded reader opens only `/proc/self/status` and
+`/proc/self/smaps_rollup` (64 KiB maximum each). RSS uses `VmRSS`, falling back
+to rollup `Rss`; PSS requires rollup `Pss`. Invalid units, missing/duplicate
+fields, overflow, denied reads and missing procfs remain **unavailable**.
+The kernel cost of constructing rollup still depends on the process's mappings;
+prefer explicit milestones, not polling.
+
+`Device::memory_stats()` now uses O(heap-count) VMA budget statistics rather
+than walking all allocations. Counts/allocated bytes/block bytes are VMA
+allocator evidence, not residency or all driver allocations. Each heap carries
+VMA **estimated** usage/budget plus separate **unmodified driver** usage/budget
+when `VK_EXT_memory_budget` is supported and enabled. The VMA extension flag is
+enabled only with that device extension. A missing/zero driver budget is
+unavailable; VMA's heuristic budget is never relabeled as a driver measurement.
+The raw driver fields are not clamped to heap size. Device-local and
+host-visible labels describe heaps, not an assertion that memory is dedicated.
+Sparse raw Vulkan allocations/imported pools and unrelated driver memory are
+not additional VMA allocations.
+
+Decoded accounting is synchronized, process-cumulative, and counts one backing
+`TexGpu` per shared image, not one guest texture/view. Only successfully created
+BCn/ASTC-to-uncompressed images contribute live tight source/output logical
+bytes and output high water. The amplification ratio is output/source; it is
+unavailable with no live decoded source. These are **logical size estimates**,
+not VMA allocation sizes, tiled image requirements, resident bytes, or another
+RAM total. They balance at final-reference destruction/backend shutdown;
+native compressed images and failed creations contribute nothing.
+CPU decode working-output live/high-water/cumulative bytes cover output
+buffers while preparation is executing (including attempts that later fail).
+They deliberately exclude retained prepared results, untiled source buffers,
+cache reads, codec scratch, staging and GPU allocations. Consequently that
+high water is **not** peak CPU texture residency.
+
+**Never add RSS/PSS, decoded logical bytes and GPU/VMA bytes as independent
+RAM totals.** UMA CPU/GPU memory overlaps; driver budgets are not phone-fit or
+performance evidence. This telemetry does not establish a real game frame.
+
+Focused validation:
+
+```sh
+flock /tmp/pokopia-heavy.lock cmake --build android/build/graphics-host \
+  --target pokopia_memory_telemetry_tests pokopia_texture_fallback_probe -j2
+flock /tmp/pokopia-heavy.lock ctest --test-dir android/build/graphics-host \
+  -R '^android_memory_telemetry$' --output-on-failure -j2
+```
+
+The memory test prints a real own-process RSS/PSS sample (restricted hosts may
+report PSS unavailable). The production Lavapipe commands above additionally
+exercise native/forced-decoded allocations, shared-image counting,
+final-reference destruction, rejected creation, backend shutdown, CPU decode
+output evidence and allocator/budget milestone formatting alongside the
+existing full-image readback oracle.

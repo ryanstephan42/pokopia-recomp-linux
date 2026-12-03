@@ -21,6 +21,7 @@
 #include "astc2bc7.h"
 #include "nvn_format.h"
 #include "nvn_texture_layout.h"
+#include "nvn_texture_memory.h"
 #include "nvn_texup.h"
 #include "tegra_tiling.h"
 
@@ -758,6 +759,7 @@ bool prepare_texture(const Texture& t, const TexCaps& caps, PreparedTexture& out
 #ifdef NXRT_PORTABLE_TEXTURE_CODEC
     if (mode == Mode::BcnDecoded) {
         out.data.resize(static_cast<size_t>(out_total));
+        texture_memory::CpuWorkingOutput working(out.data.size());
         for (size_t i = 0; i < geo.size(); ++i) {
             const LevelGeom& g = geo[i];
             const PreparedLevel& pl = out.level[i];
@@ -778,6 +780,7 @@ bool prepare_texture(const Texture& t, const TexCaps& caps, PreparedTexture& out
 
     // ---- transcode or decode, one 2D slice at a time (the library threads inside a slice) ------------------------------
     out.data.assign(static_cast<size_t>(out_total), 0);
+    texture_memory::CpuWorkingOutput working(mode == Mode::Rgba8 ? out.data.size() : 0);
     a2b_options opt{};
     opt.quality = provisional ? 0 : quality;
     opt.threads = caps.encode_threads;   // 0: all hardware threads

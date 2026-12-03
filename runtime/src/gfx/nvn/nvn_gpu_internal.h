@@ -314,7 +314,10 @@ int snapshot_record_raw(Texture* t, Frame& f);   // block-compressed level 0 as 
 void tex_destroy(TexGpu* g);      // render thread
 void tex_shutdown();              // frees samplers and dummy resources (device idle)
 // Image formats chosen: bool descriptor for tests and logs
-struct TexStats { uint64_t images = 0, uploads = 0, upload_bytes = 0, transcodes = 0, failed = 0; };
+struct TexStats {
+    uint64_t images = 0, uploads = 0, upload_bytes = 0, transcodes = 0, failed = 0;
+    gfx::DecodedTextureMemory decoded_memory;
+};
 TexStats tex_stats();
 
 // ---- replay (nvn_replay.cpp) ----------------------------------------------------------------------------------------------

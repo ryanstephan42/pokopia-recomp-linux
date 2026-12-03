@@ -42,6 +42,7 @@
 #include "nvn_texprep.h"
 #include "nvn_texup.h"
 #include "nvn_texture_layout.h"
+#include "nvn_texture_memory.h"
 #include "tegra_tiling.h"
 #include "astc2bc7.h"
 
@@ -52,6 +53,7 @@ static std::mutex g_live_mu;
 static std::set<struct TexGpu*> g_live_set;
 
 struct TexGpu {
+    uint64_t decoded_source_bytes = 0, decoded_output_bytes = 0;
     bool promoted = false;                              // HDR scene pipeline: an 8-bit sRGB render target kept as RGBA16F (src/gfx/extras/hdr_nvn.h)
     gfx::Image img;                                     // the image; created without a view (views are cached below)
     const FormatInfo* fmt = nullptr;
@@ -721,6 +723,28 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     if (device().create_image(make_desc(is, chosen, usage, flags), &g->img, &why2) != VK_SUCCESS)
         return fail("create_image: " + why2);
     g_live_images.fetch_add(1);
+    if ((g->fmt->astc || g->fmt->bc) && !is_block_format(chosen)) {
+        uint32_t output_texel_bytes = 0;
+        switch (chosen) {
+            case VK_FORMAT_R8G8B8A8_UNORM:
+            case VK_FORMAT_R8G8B8A8_SRGB: output_texel_bytes = 4; break;
+            case VK_FORMAT_R16G16B16A16_SFLOAT: output_texel_bytes = 8; break;
+            case VK_FORMAT_R32G32B32A32_SFLOAT: output_texel_bytes = 16; break;
+            default: break;
+        }
+        const auto source = texture_memory::logical_bytes(s.base.width, s.base.height, s.base.depth,
+            s.levels, s.layers, g->fmt->block_w, g->fmt->block_h, g->fmt->bytes);
+        const auto output = texture_memory::logical_bytes(is.base.width, is.base.height, is.base.depth,
+            is.levels, is.layers, 1, 1, output_texel_bytes);
+        if (source && output) {
+            g->decoded_source_bytes = *source;
+            g->decoded_output_bytes = *output;
+            texture_memory::image_add(*source, *output);
+        } else {
+            std::lock_guard lock(texture_memory::mutex);
+            texture_memory::totals.available = false;
+        }
+    }
     counters().textures_created.fetch_add(1);
     return g;
 }
@@ -2152,6 +2176,8 @@ void tex_destroy(TexGpu* g) {
     for (auto& kv : g->views) { vkDestroyImageView(vkdev(), kv.second, nullptr); vk_gauge_image_views().sub(1); }
     g->views.clear();
     if (g->img) g_live_images.fetch_sub(1);
+    if (g->decoded_output_bytes)
+        texture_memory::image_remove(g->decoded_source_bytes, g->decoded_output_bytes);
     device().destroy_image(g->img);
     if (g->sparse) {
         for (VkDeviceMemory m : g->sparse->chunks) vkFreeMemory(vkdev(), m, nullptr);
@@ -2167,6 +2193,7 @@ TexStats tex_stats() {
     s.upload_bytes = counters().texture_upload_bytes.load();
     s.transcodes = counters().bc7_transcodes.load();
     s.failed = counters().textures_failed.load();
+    s.decoded_memory = texture_memory::snapshot();
     return s;
 }
 
@@ -2644,3 +2671,9 @@ void buffer_views_forget(VkBuffer buffer) {
 
 }  // namespace gpu
 }  // namespace nxrt::nvn::be
+
+namespace nxrt::gfx {
+DecodedTextureMemory decoded_texture_memory_stats() {
+    return nvn::be::texture_memory::snapshot();
+}
+} // namespace nxrt::gfx

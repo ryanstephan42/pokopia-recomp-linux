@@ -21,6 +21,7 @@
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/lowlat.h"
 #include "vk_gauges.h"
 #include "nvn_gpu_internal.h"
@@ -1189,6 +1190,39 @@ bool backend_can_present() {
     auto* renderer = be::gpu::renderer();
     return be::gpu::queue_error() == NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR &&
         renderer && renderer->swapchain_ready() && be::gpu::present_pass();
+}
+bool backend_surface_control(const std::function<bool(gfx::Renderer&, std::string&)>& transition,
+                             std::string& error) {
+    error.clear();
+    const auto fail = [&](const std::string& reason) {
+        error = reason;
+        NXLOG_E("nvn.gpu", "surface control failed: %s", reason.c_str());
+        return false;
+    };
+    auto* renderer = be::gpu::renderer();
+    if (!be::gpu::active() || !renderer || !transition)
+        return fail("a live backend Renderer and transition callback are required");
+    if (lifecycle::snapshot().phase != lifecycle::Phase::Suspended)
+        return fail("guest suspension must be acknowledged before render-worker control");
+    bool result = false;
+    be::gpu::run_on_render_thread([&] {
+        try {
+            if (lifecycle::snapshot().phase != lifecycle::Phase::Suspended) {
+                error = "guest suspension changed before the render-worker barrier";
+                return;
+            }
+            if (!be::gpu::wait_serial_blocking(be::gpu::g->submitted)) {
+                error = "earlier GPU submissions did not complete successfully";
+                return;
+            }
+            be::gpu::retire();
+            result = transition(*renderer, error);
+        } catch (const std::exception& exception) {
+            error = std::string("surface transition exception: ") + exception.what();
+        }
+    });
+    if (!result) return fail(error.empty() ? "transition rejected without detail" : error);
+    return true;
 }
 void backend_flush_caches() {
     if (be::gpu::active()) be::gpu::flush_caches();
