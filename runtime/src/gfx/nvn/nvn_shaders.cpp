@@ -10,6 +10,7 @@
 // neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes
 // from the harness's results.tsv (apply_harness).
 #include "nvn_shaders.h"
+#include "nvn_subgroup.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1288,6 +1289,21 @@ void ShaderCache::pack_build(size_t missing) {
 bool ShaderCache::open(const std::string& dir) {
     std::lock_guard lk(lock_);
     if (open_) return false;  // one directory per cache: loaded ShaderInfos keep their addresses
+    const auto subgroup_path = std::filesystem::path(dir) / "subgroup_size.txt";
+    std::error_code subgroup_error;
+    const bool has_subgroup = std::filesystem::exists(subgroup_path, subgroup_error);
+    std::string subgroup_text;
+    uint32_t subgroup_size = 0;
+    if (subgroup_error || (has_subgroup &&
+        (!read_file(subgroup_path.string(), subgroup_text) || !parse_shader_subgroup_size(subgroup_text, subgroup_size)))) {
+        NXLOG_E("nvn", "shader cache %s: unreadable or invalid subgroup_size.txt (expected 32 or 64)", dir.c_str());
+        return false;
+    }
+    const auto override_dir = nxrt::config_get_str("nvn", "shader_override", "");
+    if (subgroup_size && !override_dir.empty()) {
+        NXLOG_E("nvn", "shader cache %s: shader_override cannot replace explicitly specialized shader words", dir.c_str());
+        return false;
+    }
     std::string text;
     if (!read_file(dir + "/results.tsv", text)) {
         NXLOG_W("nvn", "shader cache %s: no readable results.tsv", dir.c_str());
@@ -1329,7 +1345,8 @@ bool ShaderCache::open(const std::string& dir) {
     }
     resources_col_ = resources_col;
     dir_ = dir;
-    override_dir_ = nxrt::config_get_str("nvn", "shader_override", "");
+    subgroup_size_ = subgroup_size;
+    override_dir_ = override_dir;
     open_ = true;
     NXLOG_I("nvn", "shader cache %s: %zu records", dir.c_str(), lines_.size());
     if (!override_dir_.empty()) NXLOG_I("nvn", "shader override: .spv files in %s replace the cache's", override_dir_.c_str());
@@ -1691,6 +1708,11 @@ bool ShaderCache::is_open() const {
 }
 
 const std::string& ShaderCache::dir() const { return dir_; }
+
+uint32_t ShaderCache::subgroup_size() const {
+    std::lock_guard lk(lock_);
+    return subgroup_size_;
+}
 
 // The folder of the running executable, or "" when it cannot be read.
 #ifndef __ANDROID__

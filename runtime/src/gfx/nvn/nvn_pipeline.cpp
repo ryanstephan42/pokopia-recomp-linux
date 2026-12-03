@@ -21,6 +21,7 @@
 #include "nxrt/fragment_ordering.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_spirv_patch.h"
+#include "nvn_subgroup.h"
 #include "extras/hdr_nvn.h"
 #include "nxrt/extras.h"
 
@@ -186,6 +187,17 @@ static bool ordered_color_state(const ShaderInfo* shader, VkPipelineColorBlendSt
 // A module for SPIR-V words. The translator declares OpCapability Float64 in every module although no module uses a 64-bit float;
 // devices without shaderFloat64 (Intel iGPUs) reject that, so the capability is dropped when no OpTypeFloat 64 exists.
 static VkShaderModule create_module(const std::vector<uint32_t>& words, const char* what) {
+    const uint32_t subgroup_width = shader_cache().subgroup_size();
+#ifdef __ANDROID__
+    constexpr bool strict_subgroups = true;
+#else
+    const bool strict_subgroups = subgroup_width != 0;
+#endif
+    std::string subgroup_error;
+    if (!validate_shader_subgroups(words, device().limits_ext(), subgroup_width, strict_subgroups, subgroup_error)) {
+        NXLOG_E(kTag, "shader refused before module creation for %s: %s", what, subgroup_error.c_str());
+        return VK_NULL_HANDLE;
+    }
     std::string ordering_error;
     if (!gfx::validate_spirv_interlock(words, device().features(), ordering_error)) {
         NXLOG_E(kTag, "shader refused before module creation for %s: %s", what, ordering_error.c_str());
@@ -624,7 +636,7 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
     for (int i = 0; i < 5; ++i) {
         if (!sm.m[i]) continue;
         stages[ns] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[ns].pNext = subgroup32_info(bits[i]);
+        stages[ns].pNext = shader_subgroup_info(bits[i]);
         stages[ns].stage = bits[i];
         stages[ns].module = sm.m[i];
         stages[ns].pName = "main";
@@ -803,7 +815,7 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout) {
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.pNext = subgroup32_info(VK_SHADER_STAGE_COMPUTE_BIT);
+        ci.stage.pNext = shader_subgroup_info(VK_SHADER_STAGE_COMPUTE_BIT);
         ci.stage.module = m;
         ci.stage.pName = "main";
         ci.layout = layout.layout;
@@ -983,9 +995,20 @@ struct PipelineGauges {
 PipelineGauges g_pipeline_gauges;
 }  // namespace
 
-const void* subgroup32_info(VkShaderStageFlagBits stage) {
+const void* shader_subgroup_info(VkShaderStageFlagBits stage) {
     static const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo k32 = {
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 32};
+    static const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo k64 = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 64};
+    const auto declared_width = shader_cache().subgroup_size();
+    if (declared_width) {
+        const auto required = required_shader_subgroup_size(device().limits_ext(), declared_width, stage);
+        return required == 32 ? &k32 : required == 64 ? &k64 : nullptr;
+    }
+#ifdef __ANDROID__
+    // Missing metadata is refused for subgroup-dependent modules, never guessed to be 32.
+    return nullptr;
+#else
     // [nvn] subgroup32 = 0: never ask (the driver's own width)
     static const bool on = config_get_bool("nvn", "subgroup32", true);
     const gfx::DeviceLimitsExt& l = device().limits_ext();
@@ -1001,6 +1024,7 @@ const void* subgroup32_info(VkShaderStageFlagBits stage) {
                 (game & ~pinned) ? "; the other stages run at the driver's width (Mesa RADV: RADV_PERFTEST=cswave32,pswave32,gewave32 makes them 32 wide)" : "");
     });
     return needed && can && (l.required_subgroup_stages & stage) ? &k32 : nullptr;
+#endif
 }
 
 }  // namespace nxrt::nvn::be::gpu

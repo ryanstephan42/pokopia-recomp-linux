@@ -293,8 +293,10 @@ public:
     size_t missing() const;  // hashes asked for that have no usable .spv (or do not reflect)
     bool is_open() const;
     const std::string& dir() const;
+    uint32_t subgroup_size() const;  // Explicit translation specialization; zero means unspecified, not device-native.
 
 private:
+    uint32_t subgroup_size_ = 0;
     // No lock held while it runs: takes the preloaded words (waiting for a worker that is reading this very file) or reads the .spv
     // itself, builds the ShaderInfo, and only then inserts it under lock_ (if another thread inserted the hash first, that one wins).
     // `record`: the resources column of this block's results.tsv line, or null.

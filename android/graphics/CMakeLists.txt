@@ -155,4 +155,17 @@ else()
   target_compile_definitions(pokopia_nvn_device_caps_tests PRIVATE NXRT_TEST_ASSET_FREE)
   target_link_libraries(pokopia_nvn_device_caps_tests PRIVATE nxrt_android_graphics)
   add_test(NAME android_nvn_device_capabilities COMMAND pokopia_nvn_device_caps_tests)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/subgroup_refusal.comp.h"
+    COMMAND glslangValidator -V --target-env vulkan1.1 --vn subgroup_refusal_comp
+      -o "${CMAKE_CURRENT_BINARY_DIR}/subgroup_refusal.comp.h"
+      "${CMAKE_CURRENT_LIST_DIR}/fixtures/subgroup_refusal.comp"
+    DEPENDS fixtures/subgroup_refusal.comp VERBATIM)
+  add_executable(pokopia_nvn_subgroup_tests
+    "${runtime}/tests/test_main.cpp" "${runtime}/tests/gfx/test_nvn_subgroup.cpp"
+    "${CMAKE_CURRENT_BINARY_DIR}/subgroup_refusal.comp.h")
+  target_include_directories(pokopia_nvn_subgroup_tests PRIVATE "${runtime}/tests" "${runtime}/tests/gfx"
+    "${runtime}/src/gfx/nvn" "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(pokopia_nvn_subgroup_tests PRIVATE NXRT_TEST_ASSET_FREE NXRT_SUBGROUP_DEVICE_TEST)
+  target_link_libraries(pokopia_nvn_subgroup_tests PRIVATE nxrt_android_nvn)
+  add_test(NAME android_nvn_subgroup_admission COMMAND pokopia_nvn_subgroup_tests)
 endif()

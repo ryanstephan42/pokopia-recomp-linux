@@ -146,10 +146,10 @@ void mirror_destroy(PoolGpu* p);
 // ---- shadow copies (nvn_gpu_pool.cpp): pools the driver cannot import ([nvn] pool_import) -------------------------------------
 // Render thread, after recording and before vkQueueSubmit2: copies in the pages the submission uses that the CPU changed, and records
 // the barrier that makes the submission's results readable by the host.
-// The game's shaders come from NVIDIA's 32-wide warps: shuffles, ballots and votes assume 32 invocations per subgroup. For a stage of a
-// game pipeline: a VkPipelineShaderStageRequiredSubgroupSizeCreateInfo asking for 32 (static, shareable) when the GPU's subgroups are not
-// 32 wide and it can be asked for that stage (AMD runs 64 wide by default); null otherwise (NVIDIA, or a stage that cannot ask).
-const void* subgroup32_info(VkShaderStageFlagBits stage);
+// Specialized caches select their declared 32/64 width for supported stages.
+// Android refuses subgroup-dependent modules without a compatible declaration.
+// Unmarked PC caches retain the upstream best-effort 32 policy.
+const void* shader_subgroup_info(VkShaderStageFlagBits stage);
 // [nvn] skip_fs_cycle (nvn_replay.cpp): the current phase (0 = none skipped, -1 = off); mid: in the middle of the phase.
 int skip_cycle_phase(bool* mid);
 

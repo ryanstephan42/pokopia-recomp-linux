@@ -145,6 +145,44 @@ they are not UI-thread operations. Surface loss can recover on the same Device;
 actual device loss or failed submission stays fatal and requires full teardown.
 No guest shader/gameplay continuation is established by the owned clear fixture.
 
+### Translated shader subgroup admission
+
+The existing production cache path remains `[nvn] shader_cache` /
+`NXRT_NVN_SHADER_CACHE`: `results.tsv` and `<hash>.spv` files, optionally with
+the sibling `<cache>.preload.pack`. A separately specialized shader cache must
+carry `<cache>/subgroup_size.txt` containing ASCII `32` or `64` and whitespace.
+This declares the translator's target width, not validation, translation
+correctness, pack completeness or game-execution certification. Keep32/64
+outputs and their packs in separate directories; never relabel an old cache.
+Specialized caches reject `shader_override` so replacement words cannot
+silently inherit a different directory's width declaration.
+
+On Android, subgroup-dependent shader modules refuse absent/invalid metadata,
+unsupported subgroup operations/stages or a width the stage cannot select.
+Dependency is detected from subgroup instructions/builtins, not blanket
+capability declarations. Declared capabilities must still be supported by
+Vulkan. Subgroup-independent shaders need no width marker. A declared width is pinned
+through Vulkan required-subgroup-size state when that feature/stage supports
+it; otherwise the native width must match. Graphics, compute and GPL builders
+share this selection. Unsupported legacy/partitioned subgroup extensions
+refuse explicitly rather than assuming ordinary ballot support.
+The unmarked PC renderer retains its upstream best-effort32 policy.
+
+The loader and admission tests use owned instruction fixtures and temporary
+empty caches, not game shaders:
+
+```sh
+flock -w 900 /tmp/pokopia-light.lock cmake --build android/build/graphics-host \
+  --target pokopia_nvn_subgroup_tests -j2
+ctest --test-dir android/build/graphics-host \
+  -R '^android_nvn_subgroup_admission$' --output-on-failure
+```
+
+The actual game's graphics gate remains closed until the embedding has an
+explicitly provisioned, validated compatible cache and reaches real shader
+operations. This admission check alone does not establish a first game frame
+or upper-half execution of the translator's wave64 lowering.
+
 `RendererStats::presents_succeeded` counts only `VK_SUCCESS` or
 `VK_SUBOPTIMAL_KHR`, not attempted presents. `last_result` exposes the most
 recent acquire/submit/present outcome. Failed submission never proceeds to
