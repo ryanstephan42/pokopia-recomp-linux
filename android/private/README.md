@@ -98,7 +98,10 @@ claimed. Input rejection tests run with:
 
 Use an existing SDK/NDK, Python with `recomp/requirements.txt`, and an explicitly
 supplied directory containing the already-populated `vulkan_headers-src`,
-`volk-src`, `vma-src`, `zstd-src` trees corresponding to the public graphics pins.
+`volk-src`, `vma-src`, `zstd-src`, `android_astcenc-src` and `android_bcdec-src`
+trees corresponding to the public graphics/texture pins. Both portable decoder
+sources are required before NSO snapshotting; all six receive explicit CMake
+source overrides so a fresh disconnected build does not depend on a prior cache.
 No dependency source is discovered or fetched; caller-supplied source overrides
 must be trusted/verified separately.
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import build_apk
 
@@ -129,6 +130,35 @@ class ExternalInputs(unittest.TestCase):
             build_apk.prepare_build_directory(shared)
         self.assertEqual(shared.stat().st_mode & 0o777, 0o755)
         self.assertEqual(list(shared.iterdir()), [])
+
+    def test_portable_codec_sources_are_required_and_forwarded_offline(self):
+        self.read()
+        deps = self.root / "sources"
+        deps.mkdir()
+        for name in ("vulkan_headers", "volk", "vma", "zstd"):
+            (deps / (name + "-src")).mkdir()
+        output = self.root / "output"
+        arguments = [
+            "build_apk.py", "--manifest", str(self.root / "inputs.json"),
+            "--sdk", str(self.root / "sdk"), "--ndk", str(self.root / "ndk"),
+            "--lifter-python", str(self.root / "python"),
+            "--gfx-sources", str(deps), "--build-dir", str(output),
+        ]
+        with mock.patch("sys.argv", arguments), mock.patch.object(
+                build_apk, "run", side_effect=RuntimeError("configure captured")) as configure:
+            for name in ("android_astcenc", "android_bcdec"):
+                with self.subTest(missing=name), self.assertRaisesRegex(ValueError, name):
+                    build_apk.main()
+                configure.assert_not_called()
+                self.assertFalse((output / "assets").exists())
+                (deps / (name + "-src")).mkdir()
+            with self.assertRaisesRegex(RuntimeError, "configure captured"):
+                build_apk.main()
+        configure.assert_called_once()
+        command = configure.call_args.args
+        self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", command)
+        for name in ("android_astcenc", "android_bcdec"):
+            self.assertIn(f"-DFETCHCONTENT_SOURCE_DIR_{name.upper()}={deps / (name + '-src')}", command)
 
 
 if __name__ == "__main__":

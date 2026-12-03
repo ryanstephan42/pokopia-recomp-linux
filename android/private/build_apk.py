@@ -19,6 +19,7 @@ SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parent.parent
 NAMES = {"main", "sdk", "subsdk0", "rtld"}
 ANDROID = "{http://schemas.android.com/apk/res/android}"
+GFX_DEPENDENCIES = ("vulkan_headers", "volk", "vma", "zstd", "android_astcenc", "android_bcdec")
 
 
 def run(*args, **kwargs):
@@ -223,7 +224,7 @@ def main():
     build = args.build_dir.resolve()
     prepare_build_directory(build)
     deps = args.gfx_sources.resolve(strict=True)
-    for dependency in ("vulkan_headers", "volk", "vma", "zstd"):
+    for dependency in GFX_DEPENDENCIES:
         if not (deps / (dependency + "-src")).is_dir():
             raise ValueError(f"missing explicit offline dependency source: {dependency}")
     modules = snapshot(modules, build / "assets/nso")
@@ -236,7 +237,7 @@ def main():
         f"-DNXRT_EXTERNAL_CONFIG={build}", "-DNXRT_AUDIO_TESTS=OFF",
         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
         *(f"-DFETCHCONTENT_SOURCE_DIR_{name.upper()}={deps / (name + '-src')}"
-          for name in ("vulkan_headers", "volk", "vma", "zstd")))
+          for name in GFX_DEPENDENCIES))
     run("cmake", "--build", native, "--target", "pokopia_external", "-j", args.jobs)
     nm = args.ndk.resolve() / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
     symbols = run(nm, "-D", "--defined-only", native / "libpokopia_external.so",
