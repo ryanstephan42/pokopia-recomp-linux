@@ -310,11 +310,11 @@ void register_account_service(std::optional<bool> user_account_switch_locked) {
             s.add_cmd(150, "IsUserAccountSwitchLocked",
                       [initialized, user_account_switch_locked](ipc::Request&, ipc::Response& rsp) -> uint32_t {
                 if (!initialized->load(std::memory_order_acquire)) {
-                    NXLOG_W("acc", "account metadata requested before process-client initialization");
+                    NXLOG_W("acc", "account-switch policy requested before process-client initialization");
                     return kernel::kInvalidState;
                 }
                 if (!user_account_switch_locked.has_value()) {
-                    NXLOG_W("acc", "application account-switch metadata is unavailable; refusing an invented policy");
+                    NXLOG_W("acc", "account-switch policy is unconfigured; refusing an invented value");
                     return kernel::kNotImplemented;
                 }
                 rsp.push<uint8_t>(*user_account_switch_locked ? 1 : 0);

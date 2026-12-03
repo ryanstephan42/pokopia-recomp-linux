@@ -37,7 +37,8 @@ void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.
 void register_csrng_service();
 #ifndef _WIN32
-// Process-client initialization on acc:u0; missing application metadata is refused, never defaulted.
+// Explicit account-switch policy: application metadata or an embedding's documented port/user setting.
+// Unconfigured remains unknown/refused; registration does not discover accounts or saves.
 void register_account_service(std::optional<bool> user_account_switch_locked = std::nullopt);
 // Requested performance metadata shared with AM; no PSM/battery or host clock control.
 void register_power_service();

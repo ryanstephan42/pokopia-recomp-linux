@@ -183,11 +183,21 @@ on `acc:u0` (100/140/160), requiring its PID descriptor and placeholder.
 Sessions share initialized state within that registration; re-registration
 creates a fresh generation. This does not register `acc:u1`, manufacture
 users/network IDs, discard thumbnails successfully, or open any saves.
-Account-switch-lock150 uses only the optional explicit application metadata
-passed to registration, after initialization. The default is unknown and
-explicitly refused, not the inherited Windows hard-coded false. Embeddings
-must obtain the application's authoritative value; a local backend's inability
-to switch users does not establish that application policy.
+Account-switch-lock150 uses only the optional explicit policy passed to
+registration, after initialization. The default is unknown and explicitly
+refused, not the inherited Windows hard-coded false. An embedding may supply
+authoritative application metadata or a documented, explicitly selected
+port/user setting; it must distinguish those sources. A local backend's
+inability to switch users does not establish the application's policy.
+
+The private startup proof is configured to pass `false` (unlocked) at the
+user's explicit choice. This is **port/user configuration, not game metadata**;
+no `control.nacp` was supplied or read. Its build setting
+`PKP_PORT_ACCOUNT_SWITCH_LOCK` accepts `unknown` (fresh-build default),
+`unlocked` and `locked`; the selected proof build explicitly uses `unlocked`.
+An authoritative input can later replace that configured value through the
+same optional registration argument. Leaving it unconfigured still refuses150.
+This setting does not enable account, profile, network or save operations.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,
