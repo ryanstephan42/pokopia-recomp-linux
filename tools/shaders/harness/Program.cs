@@ -60,6 +60,13 @@ namespace SpirvHarness
             Debug = args.Contains("--debug-mode");
             try
             {
+                int sizeAt = Array.IndexOf(args, "--subgroup-size");
+                if (sizeAt >= 0)
+                {
+                    if (sizeAt + 1 == args.Length || args[sizeAt + 1] is not ("32" or "64"))
+                        throw new ArgumentException("--subgroup-size requires 32 or 64 (the host execution width)");
+                    StaticGpuAccessor.HostSubgroupSize = int.Parse(args[sizeAt + 1]);
+                }
                 if (args.Length >= 2 && args[0] == "--batch") return Batch(args);
                 if (args.Length >= 2 && !args[0].StartsWith("-")) return Single(args);
             }
@@ -67,8 +74,8 @@ namespace SpirvHarness
             {
                 Console.Error.WriteLine(e.Message);
             }
-            Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl] [--glslc <GLSLC output, NVN2>]\n" +
-                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--spirv-val PATH] [--reflect <Ampere corpus>]");
+            Console.Error.WriteLine("usage: spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl] [--glslc <GLSLC output, NVN2>] [--subgroup-size 32|64]\n" +
+                                    "       spirv_harness --batch <extracted dir> --out <dir> [--jobs N] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env E] [--host desktop|moltenvk] [--subgroup-size 32|64] [--spirv-val PATH] [--reflect <Ampere corpus>]");
             return 2;
         }
 

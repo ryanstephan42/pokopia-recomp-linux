@@ -29,11 +29,15 @@ static void inspect(const std::vector<uint32_t>& words, Tags& tags) {
         tags.insert("extension/" + ext);
 
     bool subgroup = false;
+    std::vector<uint32_t> result_type(words.at(3));
     for (size_t i = 5; i < words.size();) {
         const auto n = words[i] >> 16;
         if (!n || n > words.size() - i) throw std::runtime_error("bad instruction length");
         const auto op = static_cast<Op>(words[i] & 0xffff);
         const auto* w = words.data() + i;
+        bool result, typed;
+        HasResultAndType(op, &result, &typed);
+        if (typed) result_type.at(w[2]) = w[1];
         if (op == OpTypeInt || op == OpTypeFloat)
             tags.insert("type/" + std::string(op == OpTypeInt ? "int" : "float") + std::to_string(w[2]));
         if (op == OpExecutionMode || op == OpExecutionModeId) {
@@ -49,6 +53,16 @@ static void inspect(const std::vector<uint32_t>& words, Tags& tags) {
         if (op == OpImageRead || op == OpImageWrite || op == OpImageSparseRead ||
             op == OpBeginInvocationInterlockEXT || op == OpEndInvocationInterlockEXT)
             tags.insert("op/" + std::string(OpToString(op)));
+        if (op == OpImageRead || op == OpImageWrite || op == OpImageSparseRead) {
+            const auto& image = c.get_type(result_type.at(w[op == OpImageWrite ? 1 : 3])).image;
+            tags.insert("image_access/" + std::string(OpToString(op)) + "/" +
+                        ImageFormatToString(image.format) + "/" + DimToString(image.dim));
+        }
+        if (op == OpDecorate && n >= 4 && w[2] == DecorationBuiltIn) {
+            const auto b = static_cast<BuiltIn>(w[3]);
+            if (b == BuiltInBaseVertex || b == BuiltInBaseInstance || b == BuiltInDrawIndex)
+                tags.insert("declares_draw_builtin");
+        }
         if (op == OpImageGather || op == OpImageDrefGather || op == OpImageSparseGather || op == OpImageSparseDrefGather) {
             if (n > 6 && (w[6] & (ImageOperandsOffsetMask | ImageOperandsConstOffsetsMask)))
                 tags.insert("extended_gather");
@@ -83,6 +97,8 @@ static void inspect(const std::vector<uint32_t>& words, Tags& tags) {
             auto set = c.get_decoration(r.id, DecorationDescriptorSet);
             auto binding = c.get_decoration(r.id, DecorationBinding);
             if (!bindings.emplace(set, binding).second) tags.insert("binding_collision");
+            if (stage == "Fragment" && set == 0 && binding == 0 && std::string_view(kind) != "input_attachment")
+                tags.insert("fragment/input_route_binding_occupied");
             tags.insert("descriptor_set/" + std::to_string(set));
             size_t length = 1;
             const auto& t = c.get_type(r.type_id);

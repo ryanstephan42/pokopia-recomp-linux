@@ -72,6 +72,8 @@ work/audit_spirv /private/validated-modules
 
 Requires the SPIRV-Cross development headers and core library. For resumable batches, pass `-` and feed one validated `.spv` path per line on stdin; the resulting counts are additive for disjoint lists. Keep paths, `results.tsv` and binaries private. A missing SPIR-V interlock declaration is not evidence that the guest never required ordering: the offline accessor disables native interlock. Likewise, a subgroup instruction without an explicit size can still rely on the guest warp width of 32.
 
+On a **confirmed fixed 64-lane device**, translate into a **separate cache** with `--subgroup-size 64` (single or batch). This enables Ryujinx's existing 32-lane guest warp lowering: read the calling half's ballot word, mask the guest lane ID, and shuffle within that half. It does not enable subgroup operations on an unsupported shader stage, set a Vulkan pipeline subgroup size, or emulate 32 lanes on a 4- or 8-lane device. The default is still 32. Do not mix the two target caches: the guest code hashes do not encode the host width.
+
 ## Stand-in corpus
 
 Real Maxwell binaries, made from freely licensed sources: Sascha Willems' Vulkan GLSL samples (MIT, commit `1cbc8d87`) rewritten by
