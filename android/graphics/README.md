@@ -154,13 +154,17 @@ installs it automatically. Before module linking, an embedding may call
 be a bounded, thread-safe readiness query for the current retained controller
 and surface generation; it must not reenter this adapter. Each presentation
 operation also requires the production `nvn::backend_can_present()`.
-Void `Initialize`/`Finalize` failures trap rather than returning an ignored
+Void `Initialize`/`Finalize`/`SetDisplayVrrCapability` failures trap rather than returning an ignored
 `nn::Result`; result-bearing calls log and return VI `OperationFailed`.
 
 The adapter exposes one opaque host display/layer/window, checks object
 lifetimes and copies outputs only into managed writable guest memory.
 These tokens do not implement console driver objects or GSV/NVDRV services;
-NVN continues to use its actual host window. VRR enable requests are refused.
+NVN continues to use its actual host window. `SetDisplayVrrCapability` records
+the guest's virtual-display refresh-capability declaration (the pinned SDK
+masks bool bit 0), matching the upstream host replacement. This does not query
+or enable physical VRR, modify advertised Vulkan features or change present
+mode. A live validated host display is still required.
 Quiesce guest callers and call `revoke_host_vi_adapter()` before tearing down
 Device/memory or destroying the callback's owner. Retained HLE thunks then
 refuse calls without retaining that owner.

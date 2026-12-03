@@ -4,6 +4,7 @@
 #include "nvn_app.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
+#include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/services_api.h"
@@ -24,6 +25,7 @@ constexpr const char* destroy_layer = "_ZN2nn2vi12DestroyLayerEPNS0_5LayerE";
 constexpr const char* close_display = "_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE";
 constexpr const char* finalize = "_ZN2nn2vi8FinalizeEv";
 constexpr const char* vsync = "_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE";
+constexpr const char* vrr = "_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb";
 uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0) {
     Ctx context{};
     context.x[0] = a;
@@ -33,13 +35,13 @@ uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0) {
     function(&context);
     return context.x[0];
 }
-bool initialize_traps() {
+bool call_traps(const char* name, uint64_t a = 0, uint64_t b = 0) {
     const auto child = fork();
     if (child < 0) return false;
     if (!child) {
         const rlimit no_core{0, 0};
         if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
-        call(initialize);
+        call(name, a, b);
         _exit(1);
     }
     int status = 0;
@@ -67,13 +69,14 @@ NXTEST(controller_true_cannot_fabricate_backend_readiness_or_guest_writes) {
     CHECK(!nxrt::android_gfx::install_host_vi_adapter({}, error));
     REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
     CHECK(!nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
-    CHECK(initialize_traps());
+    CHECK(call_traps(initialize));
+    CHECK(call_traps(vrr, 0, 1));
     CHECK(call(open_display, output) == 0x272);
     uint64_t unchanged = 0;
     REQUIRE(nxrt::mem::copy_from_guest(output, &unchanged, sizeof unchanged));
     CHECK(unchanged == sentinel);
     nxrt::android_gfx::revoke_host_vi_adapter();
-    CHECK(initialize_traps());
+    CHECK(call_traps(initialize));
 }
 
 NXTEST(upstream_display_clock_has_real_shared_waitable_handles_and_reset_isolation) {
@@ -143,6 +146,18 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     uint64_t display = 0, layer = 0, window = 0;
     REQUIRE(nxrt::mem::copy_from_guest(output, &display, sizeof display));
     CHECK(display != 0);
+    const auto swapchain = app.rend->swapchain();
+    const auto requested_mode = app.rend->requested_present_mode();
+    const auto actual_mode = app.rend->present_mode();
+    const auto errors = nxrt::log_count(nxrt::LogLevel::Error);
+    // This SDK API is void: returning without a trap is the success condition, not x0.
+    call(vrr, display, 1);
+    call(vrr, display, 0);
+    CHECK(nxrt::log_count(nxrt::LogLevel::Error) == errors);
+    CHECK(app.rend->swapchain() == swapchain);
+    CHECK(app.rend->requested_present_mode() == requested_mode);
+    CHECK(app.rend->present_mode() == actual_mode);
+    CHECK(nxrt::nvn::backend_can_present());
     CHECK(call(create_layer, output + 8, display + 16) == 0x272);
     REQUIRE(call(create_layer, output + 8, display) == 0);
     CHECK(call(create_layer, output + 8, display) == 0x272);

@@ -19,6 +19,7 @@ struct State {
     std::mutex mutex;
     HostViOptions options;
     bool installed = false, initialized = false, display = false, layer = false;
+    bool vrr_capability = false;
     alignas(16) std::array<uint8_t, 0x100> display_token{}, layer_token{}, window_token{};
 };
 State& state() {
@@ -56,7 +57,10 @@ void open_display(Ctx* c) {
     const auto value = token(s.display_token);
     const bool success = ready(s) && s.initialized && !s.display &&
         mem::copy_to_guest(c->x[0], &value, sizeof value);
-    if (success) s.display = true;
+    if (success) {
+        s.display = true;
+        s.vrr_capability = false;
+    }
     result(c, success, "OpenDefaultDisplay");
 }
 void close_display(Ctx* c) {
@@ -64,7 +68,10 @@ void close_display(Ctx* c) {
     std::lock_guard lock(s.mutex);
     const bool success = s.installed && s.initialized && s.display && !s.layer &&
         c->x[0] == token(s.display_token);
-    if (success) s.display = false;
+    if (success) {
+        s.display = false;
+        s.vrr_capability = false;
+    }
     result(c, success, "CloseDisplay");
 }
 void create_layer(Ctx* c) {
@@ -94,9 +101,17 @@ void native_window(Ctx* c) {
 void display_vrr(Ctx* c) {
     auto& s = state();
     std::lock_guard lock(s.mutex);
-    // No Android VRR provider: only the explicit disabled request is supported.
-    result(c, ready(s) && s.initialized && s.display && c->x[0] == token(s.display_token) &&
-           c->x[1] == 0, "SetDisplayVrrCapability");
+    const bool present = ready(s);
+    const bool display = s.initialized && s.display && c->x[0] == token(s.display_token);
+    if (!present || !display) {
+        NXLOG_E("android.vi", "SetDisplayVrrCapability: ready=%u display=%u requested=%llu",
+                present ? 1u : 0u, display ? 1u : 0u, static_cast<unsigned long long>(c->x[1]));
+        trap("void nn::vi::SetDisplayVrrCapability requires live host display", c->fn);
+    }
+    // The pinned SDK masks bit 0 and declares a refresh capability; upstream host VI accepts it.
+    s.vrr_capability = (c->x[1] & 1) != 0;
+    NXLOG_I("android.vi", "virtual display VRR capability declaration=%u; physical refresh/features/present mode unchanged",
+            s.vrr_capability ? 1u : 0u);
 }
 void luminance(Ctx* c, bool extended) {
     auto& s = state();
@@ -151,6 +166,7 @@ void revoke_host_vi_adapter() {
     {
         std::lock_guard lock(s.mutex);
         s.installed = s.initialized = s.display = s.layer = false;
+        s.vrr_capability = false;
         s.options = {};
     }
     services::viapi::reset_display_vsync();
