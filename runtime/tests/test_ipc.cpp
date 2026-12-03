@@ -1156,6 +1156,29 @@ NXTEST(posix_gpu_error_event_requires_a_source_and_retains_its_own_fault_state) 
     CHECK_EQ(nxrt::kernel::handle_count(), before_failure);
 }
 
+NXTEST(posix_capture_sharing_only_accepts_idempotent_disable) {
+    AppletWire a;
+    const auto session = nxrt::kernel::handle_as<nxrt::ipc::KSession>(a.self);
+    REQUIRE(session && session->svc);
+    const auto count = nxrt::kernel::handle_count();
+    for (uint32_t command : {2100u, 2200u, 2300u, 2400u, 2401u}) {
+        CHECK_EQ(result_of(a.call(a.self, command, pack(uint8_t{0}))), 0u);
+        CHECK_EQ(result_of(a.call(a.self, command, pack(uint8_t{1}))), nxrt::kernel::kNotImplemented);
+        CHECK_EQ(result_of(a.call(a.self, command, pack(uint8_t{2}))), nxrt::kernel::kInvalidCombination);
+        Request req;
+        req.cmd = command;
+        Response rsp;
+        CHECK_EQ(session->svc->handle(req, rsp), nxrt::kernel::kInvalidSize);
+        const uint8_t disabled = 0;
+        req.in = &disabled;
+        req.in_size = 1;
+        CHECK_EQ(session->svc->handle(req, rsp), 0u);
+        CHECK(rsp.out.empty() && rsp.out_copy.empty() && rsp.out_move.empty() && rsp.out_objects.empty());
+    }
+    CHECK_EQ(result_of(a.call(a.self, 2402, pack(uint8_t{0}, uint8_t{0}))), nxrt::kernel::kNotImplemented);
+    CHECK_EQ(nxrt::kernel::handle_count(), count);
+}
+
 NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_changes) {
     AppletWire a;
     const auto scaling = a.sub(a.proxy, 60);
@@ -1168,7 +1191,7 @@ NXTEST(posix_applet_batch_refuses_missing_producers_without_objects_or_state_cha
     };
     for (uint32_t command : {10u, 13u, 30u, 31u, 32u, 51u, 53u, 54u, 63u, 110u, 1000u, 1001u})
         refused(a.common, command);
-    for (uint32_t command : {40u, 44u, 1000u, 2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
+    for (uint32_t command : {40u, 44u, 1000u, 2402u})
         refused(a.self, command);
     for (uint32_t command : {25u, 26u, 37u, 50u, 66u, 100u, 130u, 140u, 141u, 150u, 151u, 160u, 210u})
         refused(a.functions, command);

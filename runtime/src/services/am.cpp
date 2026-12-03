@@ -239,6 +239,25 @@ Handler ignored(const char* name, size_t zero_bytes = 0) {
     };
 }
 
+#ifndef _WIN32
+Handler capture_disabled_only(const char* name) {
+    return [name](Request& req, Response&) -> uint32_t {
+        if (req.in_size < 1) {
+            NXLOG_W("am", "%s: missing Boolean argument", name);
+            return kernel::kInvalidSize;
+        }
+        const auto enabled = req.arg<uint8_t>(0);
+        if (enabled > 1) {
+            NXLOG_W("am", "%s: invalid Boolean argument", name);
+            return kernel::kInvalidCombination;
+        }
+        if (!enabled) return 0;
+        NXLOG_W("am", "%s: enabling requires an unavailable capture/sharing producer", name);
+        return kernel::kNotImplemented;
+    };
+}
+#endif
+
 // Copy handles belong to the client (HIPC copies them, the guest closes its own afterwards): nothing to close here (debug note 122).
 void close_copies(const Request&) {}
 
@@ -609,14 +628,19 @@ ServicePtr make_self_controller() {
             return kernel::kNotImplemented;
 #endif
         });
-        for (uint32_t id : {2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
 #ifdef _WIN32
+        for (uint32_t id : {2100u, 2200u, 2300u, 2400u, 2401u, 2402u})
             s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [](Request&, Response&) -> uint32_t { return 0; });
 #else
-            s.add_cmd(id, "SetLayerOrAudioSharingEnabled (S2)", [id](Request&, Response&) -> uint32_t {
-                NXLOG_W("am", "ISelfController Cmd%u: sharing control not implemented by the POSIX backend", id);
-                return kernel::kNotImplemented;
-            });
+        const std::pair<uint32_t, const char*> capture_controls[] = {
+            {2100, "SetRecordingLayerEnabled"},
+            {2200, "SetSharingLayerEnabled"},
+            {2300, "SetCopyrightLayerEnabled"},
+            {2400, "SetRtcScreenSharingAudioEnabled"},
+            {2401, "SetStreamPlayMirroringAudioEnabled"},
+        };
+        for (const auto& [id, name] : capture_controls) s.add_cmd(id, name, capture_disabled_only(name));
+        s.add_cmd(2402, "UnknownSelfController2402", ignored("ISelfController Cmd2402: semantics unproven"));
 #endif
 #ifdef _WIN32
         s.add_cmd(0, "Exit", [](Request&, Response&) -> uint32_t {

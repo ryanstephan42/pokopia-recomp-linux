@@ -86,7 +86,7 @@ No shared app/core source or APK script is edited by this track.
 5. Register `nxrt::services::register_hid()` before guest service discovery.
    Call `hid_reset()` while the runtime memory/kernel still exist during
    teardown/restart, so its sampling thread is joined **before** memory reset.
-   These already have declarations in `services_internal.h`; they are not
+   These have embedding declarations in `nxrt/services.h`; they are not
    registered automatically by this component. Do not clear the input source
    while a live Activity still owns it; install it before guest execution,
    including any guest restart path that replaces the source.

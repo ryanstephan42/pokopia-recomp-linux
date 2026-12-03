@@ -93,6 +93,13 @@ copy or physical Android clock control. Unknown methods still fail explicitly.
 This is a bounded applet/performance implementation, not exhaustive SDK
 interface coverage.
 
+Five evidenced Switch 2 self-controller capture/sharing controls accept only
+an idempotent Boolean disable: recording, sharing and copyright layers, RTC
+screen-sharing audio and stream-play mirroring audio. None of those producers
+exists in this backend. Enabling or malformed input fails by name; command2402
+remains unsupported because its two-Boolean wire shape does not establish
+its meaning. The initial capture/sharing queries remain disabled consistently.
+
 The embedding can bind AM `GetGpuErrorDetectedSystemEvent` to the real Vulkan
 Device-loss producer using `android/graphics/gpu_error_events.h`. Acquisitions
 without an active source fail explicitly; healthy Devices produce unsignaled
