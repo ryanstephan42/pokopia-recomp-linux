@@ -140,3 +140,61 @@ samples against independently constructed expected PCM. It writes one second of
 - Full WAV SHA-256: `6d35aab9b27b0b8318e6c33f7de391f8d3d371a8e4fbba0833d3b28bf4d44903`
 
 All generated binaries, WAV and build logs stay under ignored `android/build/audio-*`.
+
+## Real Android AAudio probe (opt-in)
+
+`nxrt_aaudio_probe` is an Android-only executable, not an APK or another backend.
+It links the actual production AAudio sink and `auto` selection, with **no fake
+C API** and no null/paced fallback. No app/core integration changes are needed.
+Build both architectures with the NDK, at most two compile jobs at a time:
+
+```sh
+for abi in arm64-v8a x86_64; do
+  cmake -S android/audio -B "android/build/audio-probe-$abi" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/home/r/Android/Sdk/ndk/28.1.13356709/build/cmake/android.toolchain.cmake \
+    -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release \
+    -DNXRT_AUDIO_TESTS=OFF -DNXRT_AUDIO_PROBE=ON || exit 1
+  cmake --build "android/build/audio-probe-$abi" --target nxrt_aaudio_probe -j2 || exit 1
+done
+```
+
+Binary paths are `android/build/audio-probe-{arm64-v8a,x86_64}/nxrt_aaudio_probe`.
+On a separately authorized, isolated Android runner of the matching ABI, run
+`./nxrt_aaudio_probe` from the directory containing the copied executable. The
+NDK defaults here statically link libc++; the system supplies `libaaudio.so`.
+There is deliberately no device discovery, deployment, emulator launch, or
+automatic CTest execution of this executable. An owned emulator may use
+`-no-audio`: the probe needs the Android framework output stream and clock, not
+host speaker playback. There is no capture, microphone permission, or asset.
+
+The probe overrides audio settings only in its own process, opens exact PCM16
+48-kHz stereo while initially inactive, and submits two finite 100-ms synthetic
+intervals. **It deliberately mutes the production sink to digital silence**, so
+even a runner with host audio enabled does not receive a test tone. For each
+interval it requires an observed production callback starvation episode after
+consuming queued PCM, plus at least 4,800 consumed device frames of progress.
+Intentional finite-input starvation is expected, not a zero-underrun benchmark.
+It exercises `set_host_active(false/true)` between intervals, allows 100 ms for
+platform tail settling, requires a stable 150-ms paused device-frame/starvation
+window, and verifies that a paused write is rejected. That deliberate 240-frame
+write is included in the dropped-frame total. Any disconnect, changed generation,
+short submission, missing progress, failed pause, or failed close is nonzero.
+An independent six-second watchdog exits 124 for hung platform calls; forced
+watchdog termination cannot certify normal cleanup. Ordinary failures return 1
+after attempting production shutdown; success returns 0 after explicit shutdown.
+
+Printed snapshots include sink, negotiated rate/channels, PCM16 (validated by
+production `open`), accepted/dropped frames, software starvation, device xruns,
+consumed device frames, queue/latency estimate, timestamps, generation and
+disconnects. Callback execution is **inferred from the production ring-starvation
+counter**, not a new callback counter. Timestamp availability/progress is reported
+but is not mandatory: consumed AAudio frame-counter progress is mandatory.
+Unsupported/negative platform xrun/frame queries are clamped to zero by the
+existing sink; unavailable device frames therefore cannot pass the progress
+check, while printed zero xruns do not prove xrun-query support. Latency is the
+sink's software-plus-device-queue estimate, not physical/acoustic latency.
+
+This checks one stream and one pause/resume cycle, not disconnect recovery,
+route changes, sustained low latency, guest HIPC/DSP integration, audible sound,
+or physical hardware. Cross-compilation alone is not Android runtime evidence;
+only an actual successful run supplies the bounded framework-output proof.

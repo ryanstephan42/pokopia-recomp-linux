@@ -25,6 +25,18 @@ if(ANDROID)
   target_link_libraries(nxrt_android_audio PUBLIC aaudio)
 endif()
 
+option(NXRT_AUDIO_PROBE "Build the real Android AAudio lifecycle probe" OFF)
+if(NXRT_AUDIO_PROBE)
+  if(NOT ANDROID)
+    message(FATAL_ERROR "NXRT_AUDIO_PROBE requires an Android NDK toolchain")
+  endif()
+  add_executable(nxrt_aaudio_probe aaudio_probe.cpp)
+  target_compile_features(nxrt_aaudio_probe PRIVATE cxx_std_20)
+  target_compile_options(nxrt_aaudio_probe PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(nxrt_aaudio_probe PRIVATE
+    "$<LINK_GROUP:RESCAN,nxrt_android_audio,nxrt_android_core>")
+endif()
+
 option(NXRT_AUDIO_TESTS "Build asset-free audio component tests" ON)
 if(NXRT_AUDIO_TESTS)
   add_executable(nxrt_audio_tests
