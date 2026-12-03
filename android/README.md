@@ -583,6 +583,20 @@ No upstream virtual empty-cache/completed-sync policy,
 content files, background delivery, downloads or networking are enabled.
 Other BCAT aliases, SSL/NIFM/DNS and broad network registration are untouched.
 
+`register_streamplay_service()` explicitly selects idle virtual GameShare:
+no session and no guest inputs. Only the `stpl:u` factory0 and child300/1 are
+available. Child300 reuses upstream's fresh owned zeroed `0x84000` guest-input
+region per query, default mapping permissions3, and `{size, offset0}` plus one
+copy handle. This is not a ready media buffer or hardware input. Child1 reuses
+the upstream page-sized compatibility reservation, including its guest cap3,
+ignored mode and type/zero-guest behavior; it is not measured streaming memory.
+Requests check logical minimum sizes and reject PID/buffer/handle/interface
+descriptors. Allocation/publication failures are explicit. Source inspection
+predicts factory0 -> child300 -> child1; the actual run so far stopped at
+acquisition. Initialization, connection events/state, work-buffer setters,
+streaming and every other child method remain refused. No input producer,
+controller/audio work, capture, codec, network or other service is activated.
+
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
 every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
 and set `[pl] font_dir` to that directory. POSIX does not load console BFTTF

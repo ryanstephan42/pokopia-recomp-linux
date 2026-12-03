@@ -19,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -875,6 +876,69 @@ void register_misc() {
 void register_hwopus_service() {
     add("hwopus", [] { return make_hwopus(); });
 }
+
+#ifndef _WIN32
+namespace {
+Handler checked_streamplay_command(size_t input_bytes, Handler handler) {
+    return [input_bytes, handler = std::move(handler)](Request& req, Response& rsp) -> uint32_t {
+        if (req.in_size < input_bytes) {
+            NXLOG_W("streamplay", "cmd %u requires at least %zu input bytes", req.cmd, input_bytes);
+            return kernel::kInvalidSize;
+        }
+        if (req.has_pid || !req.in_copy.empty() || !req.in_move.empty() || !req.in_services.empty() ||
+            !req.a.empty() || !req.b.empty() || !req.w.empty() || !req.x.empty() || !req.c.empty()) {
+            NXLOG_W("streamplay", "cmd %u takes no PID, buffers, handles or input interfaces", req.cmd);
+            return kernel::kInvalidCombination;
+        }
+        try {
+            return handler(req, rsp);
+        } catch (const std::bad_alloc&) {
+            NXLOG_W("streamplay", "cmd %u: allocation failed", req.cmd);
+            return kernel::kOutOfMemory;
+        }
+    };
+}
+
+std::shared_ptr<Service> make_idle_streamplay_user() {
+    return make_iface("nn::streamplay::detail::IUserService", [](Service& s) {
+        s.add_cmd(1, "GetRequiredMemorySize", checked_streamplay_command(8, [](Request& req, Response& rsp) -> uint32_t {
+            const auto size = streamplay_required_memory(req.arg<uint8_t>(0), req.arg<uint32_t>(4));
+            NXLOG_I("streamplay", "virtual compatibility work reservation %u; no streaming resources", size);
+            rsp.push<uint32_t>(size);
+            return 0;
+        }));
+        s.add_cmd(300, "GetHidSharedMemory", checked_streamplay_command(0, [](Request&, Response& rsp) -> uint32_t {
+            rsp.out.reserve(rsp.out.size() + 2 * sizeof(uint64_t));
+            rsp.out_copy.reserve(rsp.out_copy.size() + 1);
+            // Match upstream's fresh zeroed input region per query and its default mapping permissions.
+            ServiceSharedMemory memory(kStreamplayHidSharedMemorySize, "streamplay.hid");
+            if (!memory.ok()) return kernel::kOutOfMemory;
+            const auto handle = memory.new_handle();
+            if (!handle) {
+                NXLOG_W("streamplay", "GetHidSharedMemory: no kernel handle available");
+                return kernel::kOutOfHandles;
+            }
+            rsp.push<uint64_t>(kStreamplayHidSharedMemorySize);
+            rsp.push<uint64_t>(0);
+            rsp.out_copy.push_back(handle);
+            return 0;
+        }));
+    });
+}
+}  // namespace
+
+void register_streamplay_service() {
+    add("stpl:u", [] {
+        return make_iface("stpl:u", [](Service& s) {
+            s.add_cmd(0, "CreateUserService", checked_streamplay_command(4, [](Request&, Response& rsp) -> uint32_t {
+                // The source-predicted u32 is opaque; it does not select a host identity or a streaming mode.
+                rsp.push_object(make_idle_streamplay_user());
+                return 0;
+            }));
+        });
+    });
+}
+#endif
 
 // Process-wide state back to its start-up value: the clock requests, and the events (cleared).
 void misc_reset() {

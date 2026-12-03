@@ -145,6 +145,137 @@ NXTEST(streamplay_host_setup_preserves_offline_answers) {
     }
 }
 
+NXTEST(streamplay_selective_reservation_preserves_upstream_rules_and_child_lifetime) {
+    Environment env;
+    ipc::registry_reset();
+    auto bcat = std::make_shared<ipc::Service>("bcat:u");
+    ipc::register_service("bcat:u", [bcat] { return bcat; });
+    services::register_streamplay_service();
+    CHECK(ipc::make_service("bcat:u") == bcat);
+    for (const char* name : {"stpl:s", "stpl:a", "hwopus", "caps:u", "ssl", "nifm:u", "sfdnsres"})
+        CHECK(!ipc::has_service(name));
+    const auto handles = kernel::handle_count();
+    auto factory = nxsvc::connect("stpl:u");
+    REQUIRE(factory.valid());
+    const auto created = factory.call(0, nxsvc::Args().u32(0x12));
+    REQUIRE(created.ok() && created.move.size() == 1u);
+    CHECK(created.copy.empty() && created.objects.empty());
+    auto user = factory.sub(created);
+    std::weak_ptr<ipc::Service> child;
+    {
+        const auto session = kernel::handle_as<ipc::KSession>(user.handle());
+        REQUIRE(session);
+        child = session->svc;
+    }
+    factory.close();
+    struct Query { uint8_t type, mode; uint32_t guests, expected; };
+    const Query queries[] = {
+        {0, 0, 0, 0x1000}, {0, 0, 1, 0x4000}, {0, 255, 1, 0x4000},
+        {0, 2, 3, 0xA000}, {0, 2, UINT32_MAX, 0xA000},
+        {1, 0, 0, 0}, {1, 2, 1, 0x1000}, {1, 2, 4, 0x3000},
+        {255, 0, 2, 0x7000},
+    };
+    for (const auto& query : queries) {
+        const auto reply = user.call(1, nxsvc::Args().u8(query.type).u8(query.mode).pad(2).u32(query.guests));
+        REQUIRE(reply.ok() && reply.out.size() >= sizeof(uint32_t));
+        CHECK_EQ(reply.get<uint32_t>(0), query.expected);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        CHECK_EQ(kernel::handle_count(), handles + 1);
+    }
+    user.close();
+    CHECK(child.expired());
+    CHECK_EQ(kernel::handle_count(), handles);
+}
+
+NXTEST(streamplay_idle_hid_owns_zero_memory_and_reports_handle_exhaustion) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_streamplay_service();
+    const auto handles = kernel::handle_count();
+    auto factory = nxsvc::connect("stpl:u");
+    REQUIRE(factory.valid());
+    auto user = factory.sub(factory.call(0, nxsvc::Args().u32(0x12)));
+    REQUIRE(user.valid());
+    factory.close();
+    const auto first = user.call(300);
+    const auto second = user.call(300);
+    REQUIRE(first.ok() && second.ok() && first.copy.size() == 1u && second.copy.size() == 1u);
+    for (const auto* reply : {&first, &second}) {
+        CHECK(reply->move.empty() && reply->objects.empty());
+        CHECK_EQ(reply->get<uint64_t>(0), 0x84000u);
+        CHECK_EQ(reply->get<uint64_t>(8), 0u);
+        const auto object = kernel::handle_as<kernel::KSharedMemory>(reply->copy[0]);
+        REQUIRE(object && object->size == 0x84000u);
+        CHECK_EQ(object->remote_perm, 3u);
+        REQUIRE(mem::is_mapped(object->host, object->size));
+        const auto* bytes = reinterpret_cast<const uint8_t*>(object->host);
+        CHECK(std::all_of(bytes, bytes + object->size, [](uint8_t v) { return v == 0; }));
+    }
+    auto first_object = kernel::handle_as<kernel::KSharedMemory>(first.copy[0]);
+    const auto second_object = kernel::handle_as<kernel::KSharedMemory>(second.copy[0]);
+    REQUIRE(first_object && second_object);
+    CHECK(first_object != second_object && first_object->host != second_object->host);
+    std::weak_ptr<kernel::KSharedMemory> released = first_object;
+    first_object.reset();
+    kernel::handle_close(first.copy[0]);
+    CHECK(released.expired());
+
+    auto filler = std::make_shared<kernel::KEvent>();
+    std::vector<uint32_t> occupied;
+    while (const auto handle = kernel::handle_add(filler)) occupied.push_back(handle);
+    REQUIRE(!occupied.empty());
+    const auto refused = user.call(300);
+    CHECK_EQ(refused.result, kernel::kOutOfHandles);
+    CHECK(refused.copy.empty() && refused.move.empty() && refused.objects.empty());
+    CHECK_EQ(refused.get<uint64_t>(0), 0u);
+    kernel::handle_close(occupied.back());
+    occupied.pop_back();
+    const auto recovered = user.call(300);
+    REQUIRE(recovered.ok() && recovered.copy.size() == 1u && recovered.copy[0] != 0);
+    kernel::handle_close(recovered.copy[0]);
+    for (uint32_t handle : occupied) kernel::handle_close(handle);
+    user.close();
+    CHECK(kernel::handle_as<kernel::KSharedMemory>(second.copy[0]) == second_object);
+    kernel::handle_close(second.copy[0]);
+    CHECK_EQ(kernel::handle_count(), handles);
+}
+
+NXTEST(streamplay_selective_rejects_malformed_and_unavailable_operations) {
+    Environment env;
+    ipc::registry_reset();
+    services::register_streamplay_service();
+    auto factory = nxsvc::connect("stpl:u");
+    REQUIRE(factory.valid());
+    REQUIRE(factory.to_domain() == 1u);
+    const auto short_factory = factory.call(0, nxsvc::Args().u8(0x12));
+    CHECK_EQ(short_factory.result, kernel::kInvalidSize);
+    CHECK(short_factory.copy.empty() && short_factory.move.empty() && short_factory.objects.empty());
+    const auto created = factory.call(0, nxsvc::Args().u32(0x12));
+    REQUIRE(created.ok() && created.objects.size() == 1u);
+    const auto id = created.objects[0];
+    const auto short_query = factory.call(1, nxsvc::Args().u32(0), id);
+    CHECK_EQ(short_query.result, kernel::kInvalidSize);
+    CHECK(short_query.copy.empty() && short_query.move.empty() && short_query.objects.empty());
+    const auto handles = kernel::handle_count();
+    struct BadRequest { uint32_t command, object; nxsvc::Args args; };
+    const BadRequest malformed[] = {
+        {0, 1, nxsvc::Args().u32(0x12).with_pid()},
+        {1, id, nxsvc::Args().u8(0).u8(0).pad(2).u32(1).buf_a(nullptr, 8)},
+        {300, id, nxsvc::Args().hcopy(factory.handle())},
+    };
+    for (const auto& request : malformed) {
+        const auto reply = factory.call(request.command, request.args, request.object);
+        CHECK_EQ(reply.result, kernel::kInvalidCombination);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+        CHECK_EQ(kernel::handle_count(), handles);
+    }
+    for (uint32_t command : {2u, 4u, 7u, 8u, 9u, 505u, 999u}) {
+        const auto reply = factory.call(command, {}, id);
+        CHECK_EQ(reply.result, kernel::kStubService);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+    }
+}
+
 NXTEST(misc_empty_databases_no_devices_and_backup_settings) {
     Environment env;
     auto mii = nxsvc::connect("mii:u");

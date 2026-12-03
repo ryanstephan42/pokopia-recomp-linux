@@ -60,6 +60,8 @@ void network_reset();
 void register_socket_service();
 // Selective bcat:u root and creator0 local IBcatService; no storage/content/delivery commands.
 void register_bcat_service();
+// Select idle virtual GameShare: stpl:u factory0, zero guest-input memory300 and virtual work-size1 only.
+void register_streamplay_service();
 #endif
 #ifndef _WIN32
 // Explicit account-switch policy: application metadata or an embedding's documented port/user setting.
