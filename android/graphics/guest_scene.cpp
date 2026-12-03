@@ -31,7 +31,7 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     const auto& limits = app.dev->properties().limits;
     const bool queries_ok = query(NVN_DEVICE_INFO_API_MAJOR_VERSION) == 231 &&
         query(NVN_DEVICE_INFO_UNIFORM_BUFFER_ALIGNMENT) == 256 &&
-        query(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES) == static_cast<int>(std::min(16u, limits.maxVertexInputAttributes)) &&
+        query(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES) == static_cast<int>(std::min(32u, limits.maxVertexInputAttributes)) &&
         query(NVN_DEVICE_INFO_MAX_COMPUTE_WORK_GROUP_SIZE_X) == static_cast<int>(std::min(1024u, limits.maxComputeWorkGroupSize[0])) &&
         query(NVN_DEVICE_INFO_MAX_TEXTURE_SIZE) == static_cast<int>(std::min({16384u, limits.maxImageDimension1D, limits.maxImageDimension2D})) &&
         query(NVN_DEVICE_INFO_SUPPORTS_MIN_MAX_FILTERING) == 0 && query(NVN_DEVICE_INFO_SUPPORTS_DRAW_TEXTURE) == 0 &&

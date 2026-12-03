@@ -81,11 +81,25 @@ else()
   enable_testing()
   add_test(NAME android_production_nvn_graphics COMMAND pokopia_graphics_probe)
   set_tests_properties(android_production_nvn_graphics PROPERTIES TIMEOUT 30)
+  foreach(shader vertex32.vert magenta.frag)
+    string(REPLACE "." "_" symbol "${shader}")
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h"
+      COMMAND glslangValidator -V --target-env vulkan1.1 --vn "${symbol}"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h" "${CMAKE_CURRENT_LIST_DIR}/fixtures/${shader}"
+      DEPENDS "fixtures/${shader}" VERBATIM)
+    list(APPEND fixture_headers "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h")
+  endforeach()
   add_executable(pokopia_guest_nvn_probe EXCLUDE_FROM_ALL guest_probe.cpp guest_scene.cpp)
-  target_include_directories(pokopia_guest_nvn_probe PRIVATE
-    "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn"
-    "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
-  target_link_libraries(pokopia_guest_nvn_probe PRIVATE nxrt_android_nvn)
+  add_executable(pokopia_vertex32_nvn_probe EXCLUDE_FROM_ALL
+    guest_probe.cpp guest_scene.cpp vertex_probe.cpp ${fixture_headers})
+  target_compile_definitions(pokopia_vertex32_nvn_probe PRIVATE NXRT_VERTEX32_ORACLE)
+  foreach(probe pokopia_guest_nvn_probe pokopia_vertex32_nvn_probe)
+    target_include_directories(${probe} PRIVATE
+      "${CMAKE_CURRENT_BINARY_DIR}"
+      "${runtime}/tests" "${runtime}/tests/gfx" "${runtime}/src/gfx/nvn"
+      "${CMAKE_CURRENT_LIST_DIR}/../../tools/textures/include")
+    target_link_libraries(${probe} PRIVATE nxrt_android_nvn)
+  endforeach()
   add_executable(pokopia_nvn_device_caps_tests
     "${runtime}/tests/test_main.cpp" "${runtime}/tests/gfx/test_nvn_device_caps.cpp"
     "${runtime}/src/gfx/nvn/nvn_device_caps.cpp")

@@ -19,8 +19,8 @@ DeviceInfoCaps make_device_info_caps(const gfx::DeviceFeatures& f, const VkPhysi
     limit(NVN_DEVICE_INFO_UNIFORM_BUFFER_BINDINGS_PER_STAGE, uniform_budget > 3 ? uniform_budget - 3 : 0, 14);
     limit(NVN_DEVICE_INFO_MAX_UNIFORM_BUFFER_SIZE, l.maxUniformBufferRange, 65536);
     limit(NVN_DEVICE_INFO_COLOR_BUFFER_BINDINGS, l.maxColorAttachments, 8);
-    limit(NVN_DEVICE_INFO_VERTEX_BUFFER_BINDINGS, l.maxVertexInputBindings, 16);
-    limit(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, l.maxVertexInputAttributes, 16);
+    limit(NVN_DEVICE_INFO_VERTEX_BUFFER_BINDINGS, l.maxVertexInputBindings, kVertexSlots);
+    limit(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, l.maxVertexInputAttributes, kVertexSlots);
     limit(NVN_DEVICE_INFO_TRANSFORM_FEEDBACK_BUFFER_BINDINGS, f.transform_feedback ? x.max_transform_feedback_buffers : 0, 4);
     limit(NVN_DEVICE_INFO_SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE,
           std::min(l.maxPerStageDescriptorStorageBuffers, l.maxDescriptorSetStorageBuffers / 5), 16);

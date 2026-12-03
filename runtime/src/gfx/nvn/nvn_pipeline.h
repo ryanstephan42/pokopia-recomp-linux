@@ -18,6 +18,7 @@
 #include "nxrt/nvn_backend.h"
 
 #include "nvn_core.h"
+#include "nvn_device_caps.h"
 #include "nvn_shaders.h"
 #include "nvn_spirv_patch.h"
 
@@ -58,8 +59,8 @@ struct GraphicsKey {
     uint32_t depth_format = 0, stencil_format = 0;
     uint32_t samples = 1;
     uint32_t attr_count = 0;
-    KeyAttr attr[16] = {};
-    uint8_t binding_instance[16] = {};          // 1 = per-instance rate
+    KeyAttr attr[kVertexSlots] = {};
+    uint8_t binding_instance[kVertexSlots] = {};          // 1 = per-instance rate
     // blend, per colour slot
     uint8_t blend_enable[8] = {};
     uint8_t blend_src_rgb[8] = {}, blend_dst_rgb[8] = {}, blend_src_a[8] = {}, blend_dst_a[8] = {};   // VkBlendFactor
@@ -84,6 +85,7 @@ struct GraphicsKey {
 
 // The pipeline for a key, created on first use (logged; counters). Null on failure (the draw is skipped).
 VkPipeline graphics_pipeline(const GraphicsKey& key, const ProgLayout& layout);
+bool vertex_inputs_supported(const GraphicsKey& key);
 // The creation itself: no lookup, no bookkeeping; safe to call from any thread (the prewarm workers). Null on failure.
 VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& layout);
 

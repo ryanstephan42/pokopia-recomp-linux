@@ -31,11 +31,17 @@ NXTEST(native_limits_budget_translation_resources_and_clamp_guest_maxima) {
     CHECK(caps[NVN_DEVICE_INFO_MAX_UNIFORM_BUFFER_SIZE] == 16384);
     CHECK(caps[NVN_DEVICE_INFO_MAX_TEXTURE_SIZE] == 8192);
     CHECK(caps[NVN_DEVICE_INFO_MAX_TEXTURE_LEVELS] == 14);
-    CHECK(device_info_with_caps(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, 32, caps) == 16);
+    CHECK(device_info_with_caps(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, 32, caps) == 32);
+    CHECK(device_info_with_caps(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, 16, caps) == 16);
     CHECK(device_info_with_caps(NVN_DEVICE_INFO_MAX_COMPUTE_WORK_GROUP_SIZE_X, 1024, caps) == 1024);
     CHECK(device_info_with_caps(NVN_DEVICE_INFO_MAX_COMPUTE_WORK_GROUP_SIZE_X, 1536, caps) == 1536);
     CHECK(device_info_with_caps(NVN_DEVICE_INFO_MAX_COMPUTE_DISPATCH_WORK_GROUPS_X, INT_MAX, caps) == INT_MAX);
     CHECK(device_info_with_caps(NVN_DEVICE_INFO_MAX_COMPUTE_DISPATCH_WORK_GROUPS_X, 65535, caps) == 65535);
+    limits.maxVertexInputAttributes = 16;
+    limits.maxVertexInputBindings = 8;
+    const auto smaller = make_device_info_caps(features, limits, {}, false, false);
+    CHECK(device_info_with_caps(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES, 32, smaller) == 16);
+    CHECK(device_info_with_caps(NVN_DEVICE_INFO_VERTEX_BUFFER_BINDINGS, 32, smaller) == 8);
 }
 
 NXTEST(enabled_features_and_verified_format_providers_only) {

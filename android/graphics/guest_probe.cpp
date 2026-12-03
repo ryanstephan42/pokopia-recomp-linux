@@ -89,6 +89,12 @@ bool check_failed_submission(nvnapp::App& app, VkResult failure) {
 }  // namespace
 
 int main() {
+#ifdef NXRT_VERTEX32_ORACLE
+    if (setenv("NXRT_NVN_GPL_ASYNC", "0", 1) != 0) {
+        std::fputs("FAIL: could not configure synchronous shader compilation for the pixel oracle\n", stderr);
+        return 1;
+    }
+#endif
     nxrt::nvn::be::gpu::ShadowWriteDependency page;
     page.note(11);
     page.note(12);
@@ -125,6 +131,12 @@ int main() {
             std::fprintf(stderr, "FAIL: production guest NVN: %s %s\n", app.error.c_str(), error.c_str());
             return 1;
         }
+#ifdef NXRT_VERTEX32_ORACLE
+        if (!nxrt::android_gfx::check_vertex32(app, &error)) {
+            std::fprintf(stderr, "FAIL: vertex replay: %s\n", error.c_str());
+            return 1;
+        }
+#endif
         auto command = app.make_cmdbuf();
         if (!command) return 1;
         auto* cb = command->obj.get();

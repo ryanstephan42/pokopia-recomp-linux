@@ -169,8 +169,23 @@ pages and 256-byte guest uniform alignment), but clamps hardware limits to
 the initialized backend and replay implementation. Queries work before a
 guest `NVNdevice` exists, provided the host backend has already initialized.
 Without that backend hardware capabilities are zero, not console defaults.
-NVN2 version/compiler constants remain NVN2 values; its 32-slot vertex claims
-are capped to the replay implementation's 16 slots and physical device limits.
+NVN2 version/compiler constants remain NVN2 values. Vertex replay, integer-input
+shader variants, monolithic/GPL pipeline keys and input descriptions support
+all 32 NVN2 slots; queries remain capped to the actual physical device limits.
+Draws needing unavailable native locations/bindings are explicitly rejected.
+Old prewarm records have a different recorded key size and are rejected/rebuilt.
+
+The separate host `pokopia_vertex32_nvn_probe` uses `glslangValidator` on PATH
+(required only when building that target) to compile two owned GLSL
+fixtures. Its real NVN draw verifies distinct marker values in streams0..30,
+with geometry only in binding31, then checks magenta triangle and black
+background readback. The oracle disables asynchronous shader deferral so a
+not-yet-compiled pipeline cannot masquerade as a vertex-data failure.
+It requires a software ICD exposing 32 native inputs. Synthetic SPIR-V is
+installed only into the test program object: this does not prove Maxwell
+translation, game shader-cache ingestion or a rendered game frame.
+The ordinary `pokopia_guest_nvn_probe` retains its smaller-device/SwiftShader
+coverage without the GLSL compiler or a 32-native-input requirement.
 Descriptor limits conservatively budget five graphics stages and three
 internal uniform buffers. Each shader still needs per-program validation.
 

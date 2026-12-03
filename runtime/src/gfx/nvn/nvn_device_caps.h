@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include "third_party/nvn/nvn.h"
 
 struct VkPhysicalDeviceLimits;
 namespace nxrt::gfx { struct DeviceFeatures; struct DeviceLimitsExt; }
 
 namespace nxrt::nvn::be {
+inline constexpr uint32_t kVertexSlots = 32;
 using DeviceInfoCaps = std::array<int, 0x62>;
 
 // Guest layout/encoding and software object limits, not Vulkan descriptor layouts or host pages.

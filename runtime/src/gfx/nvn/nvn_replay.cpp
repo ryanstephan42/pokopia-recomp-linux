@@ -52,14 +52,14 @@ enum Stage { kVertex = 0, kFragment = 1, kGeometry = 2, kTessCtl = 3, kTessEval 
 struct GState {
     const ShaderInfo* stage[6] = {};
     struct Bind { uint64_t addr = 0, size = 0; };
-    Bind vtx[16], ubo[6][16], ssbo[6][16], xfb[4];
+    Bind vtx[kVertexSlots], ubo[6][16], ssbo[6][16], xfb[4];
     uint64_t tex[6][64] = {};
     uint64_t img[6][16] = {};
     Ref<TexturePool> tpool;
     Ref<SamplerPool> spool;
-    VertexAttribInfo attr[16];
+    VertexAttribInfo attr[kVertexSlots];
     uint32_t attr_count = 0;
-    VertexStreamInfo stream[16];
+    VertexStreamInfo stream[kVertexSlots];
     uint32_t stream_count = 0;
     BlendInfo blend[8];
     ColorInfo color;
@@ -194,7 +194,7 @@ VkPrimitiveTopology g_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
 VkPrimitiveTopology g_pipe_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
 bool g_restart = false, g_restart_valid = false;
 uint32_t g_key_attr_count = 0;
-uint8_t g_key_binding[16] = {};
+uint8_t g_key_binding[kVertexSlots] = {};
 // Occlusion counter (NVN_COUNTER_TYPE_SAMPLES_PASSED): ResetCounter starts a Vulkan occlusion query outside any pass; it stays active across
 // the passes that follow (the console counts continuously); ReportCounter ends it and copies its 64-bit result into the report.
 constexpr uint32_t kOccSlots = 256;
@@ -1789,21 +1789,24 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
     // attributes: those the vertex shader reads. An input array takes one location per element. A location the game did not set up
     // (no attribute, or a disabled one) still has to exist in the pipeline; it reads (0, 0, 0, 1) from a dummy binding.
     struct Missing { uint32_t location; ScalarType type; };
-    Missing missing[32];
+    Missing missing[kVertexSlots];
     uint32_t nmissing = 0;
     for (const ShaderIo& in : vs->refl.inputs) {
         const uint32_t elems = in.array ? in.array : 1;
         for (uint32_t e = 0; e < elems; ++e) {
             const uint32_t loc = in.location + e;
-            if (loc >= 32) break;
+            if (loc >= kVertexSlots) {
+                note_unsupported("vertex attribute location exceeds the NVN2 ABI");
+                return false;
+            }
             VkFormat f = VK_FORMAT_UNDEFINED;
             const VertexAttribInfo* a = nullptr;
-            if (loc < S.attr_count && loc < 16) {
+            if (loc < S.attr_count) {
                 a = &S.attr[loc];
                 f = vertex_format(a->format);
             }
             if (f == VK_FORMAT_UNDEFINED) {
-                if (nmissing < 32) missing[nmissing++] = {loc, in.type};
+                if (nmissing < kVertexSlots) missing[nmissing++] = {loc, in.type};
                 continue;
             }
             // a float input fed by an integer attribute gets the raw bits: the integer format stays and the pipeline patches the shader
@@ -1811,10 +1814,13 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
             if (in.type == ScalarType::Float && is_int_format(f) && g_xfb_active) f = scaled_for(f);
             else if ((in.type == ScalarType::Uint || in.type == ScalarType::Sint) && !is_int_format(f))
                 log_once("attr-type-mismatch", "a vertex attribute with a float format feeds an integer shader input (needs a SPIR-V variant)");
-            if (key.attr_count >= 16) break;
+            if (key.attr_count >= kVertexSlots) {
+                note_unsupported("vertex attribute count exceeds the NVN2 ABI");
+                return false;
+            }
             KeyAttr& k = key.attr[key.attr_count++];
             k.location = static_cast<uint8_t>(loc);
-            k.binding = static_cast<uint8_t>(a->stream & 15);
+            k.binding = static_cast<uint8_t>(a->stream & (kVertexSlots - 1));
             k.offset = static_cast<uint16_t>(a->relative_offset);
             k.format = f;
             key.binding_instance[k.binding] = S.stream[k.binding].divisor > 0 ? 1 : 0;
@@ -1824,11 +1830,12 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
         uint32_t used = 0;
         for (uint32_t i = 0; i < key.attr_count; ++i) used |= 1u << key.attr[i].binding;
         uint32_t free_binding = 0;
-        while (free_binding < 16 && (used >> free_binding & 1)) ++free_binding;
-        if (free_binding < 16) {
+        const uint32_t bindings = std::min(kVertexSlots, device().properties().limits.maxVertexInputBindings);
+        while (free_binding < bindings && (used >> free_binding & 1)) ++free_binding;
+        if (free_binding < bindings) {
             key.dummy_binding = static_cast<uint8_t>(free_binding + 1);
             key.binding_instance[free_binding] = 0;
-            for (uint32_t i = 0; i < nmissing && key.attr_count < 16; ++i) {
+            for (uint32_t i = 0; i < nmissing && key.attr_count < kVertexSlots; ++i) {
                 KeyAttr& k = key.attr[key.attr_count++];
                 k.location = static_cast<uint8_t>(missing[i].location);
                 k.binding = static_cast<uint8_t>(free_binding);
@@ -1836,8 +1843,12 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
                 k.offset = is_float ? 0 : 16;
                 k.format = is_float ? VK_FORMAT_R32G32B32A32_SFLOAT : (missing[i].type == ScalarType::Uint ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32B32A32_SINT);
             }
+        } else {
+            note_unsupported("no native vertex binding remains for default attributes");
+            return false;
         }
     }
+    if (!vertex_inputs_supported(key)) return false;
     key.color_count = P.ncolor;
     if (!P.ncolor && S.stage[kFragment] && !S.stage[kFragment]->refl.outputs.empty()) key.no_out = 1;   // a depth-only pass: no outputs
     if (!key.no_out && device().features().dynamic_rendering_unused_attachments) {
@@ -2200,7 +2211,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     const VkPrimitiveTopology topo = vk_topology(mode);
     if ((g_dirty & kPipe) || topo != g_pipe_topo || !g_pipe) {
         GraphicsKey key;
-        build_key(key, topo);
+        if (!build_key(key, topo)) return false;
         g_pipe = graphics_pipeline(key, *pl);
         g_pipe_xfb = key.xfb != 0;
         g_pipe_topo = topo;
@@ -3186,7 +3197,7 @@ void run_list(const CmdList& list, int depth) {
                 const NVNbufferRange* rg = reinterpret_cast<const NVNbufferRange*>(r.blob<P_BindBuffers>());
                 for (uint32_t i = 0; i < p.count; ++i) {
                     const uint32_t k = p.first + i;
-                    if (p.kind == kBufVertex && k < 16) S.vtx[k] = {rg[i].address, rg[i].size};
+                    if (p.kind == kBufVertex && k < kVertexSlots) S.vtx[k] = {rg[i].address, rg[i].size};
                     else if (p.kind == kBufUniform && p.stage < 6 && k < 16) S.ubo[p.stage][k] = {rg[i].address, rg[i].size};
                     else if (p.kind == kBufStorage && p.stage < 6 && k < 16) S.ssbo[p.stage][k] = {rg[i].address, rg[i].size};
                     else if (p.kind == kBufXfb && k < 4) S.xfb[k] = {rg[i].address, rg[i].size};
@@ -3210,14 +3221,14 @@ void run_list(const CmdList& list, int depth) {
             case Op::BindVertexAttribs: {
                 const auto& p = r.payload<P_BindVertexAttribs>();
                 const NVNvertexAttribState* a = reinterpret_cast<const NVNvertexAttribState*>(r.blob<P_BindVertexAttribs>());
-                S.attr_count = std::min<uint32_t>(p.count, 16);
+                S.attr_count = std::min<uint32_t>(p.count, kVertexSlots);
                 for (uint32_t i = 0; i < S.attr_count; ++i) S.attr[i] = decode(&a[i]);
                 break;
             }
             case Op::BindVertexStreams: {
                 const auto& p = r.payload<P_BindVertexStreams>();
                 const NVNvertexStreamState* a = reinterpret_cast<const NVNvertexStreamState*>(r.blob<P_BindVertexStreams>());
-                S.stream_count = std::min<uint32_t>(p.count, 16);
+                S.stream_count = std::min<uint32_t>(p.count, kVertexSlots);
                 for (uint32_t i = 0; i < S.stream_count; ++i) S.stream[i] = decode(&a[i]);
                 break;
             }

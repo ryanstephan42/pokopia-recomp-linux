@@ -469,7 +469,7 @@ std::vector<SpvIntSlot> key_int_slots(const GraphicsKey& key) {
     // vertex inputs the shader declares as floats but the game feeds with integer attributes (key formats UINT / SINT)
     std::vector<SpvIntSlot> int_slots;
     if (key.stage[0] && !key.xfb)
-        for (uint32_t k = 0; k < key.attr_count && k < 16; ++k) {
+        for (uint32_t k = 0; k < key.attr_count && k < kVertexSlots; ++k) {
             const VkFormat f = static_cast<VkFormat>(key.attr[k].format);
             if (!vk_format_is_integer(f)) continue;
             for (const ShaderIo& in : key.stage[0]->refl.inputs)
@@ -546,7 +546,26 @@ void note_pipeline_created(double ms, const char* what) {
     NXLOG_D(kTag, "%s created in %.1f ms", what, ms);
 }
 
+bool vertex_inputs_supported(const GraphicsKey& key) {
+    const auto& limits = device().properties().limits;
+    if (key.attr_count > kVertexSlots || key.attr_count > limits.maxVertexInputAttributes) {
+        note_unsupported("vertex attribute count exceeds native limits");
+        return false;
+    }
+    for (uint32_t i = 0; i < key.attr_count; ++i) {
+        const auto& attribute = key.attr[i];
+        if (attribute.binding >= kVertexSlots || attribute.binding >= limits.maxVertexInputBindings ||
+            attribute.location >= kVertexSlots || attribute.location >= limits.maxVertexInputAttributes ||
+            attribute.offset > limits.maxVertexInputAttributeOffset) {
+            note_unsupported("vertex attribute location, binding or offset exceeds native limits");
+            return false;
+        }
+    }
+    return true;
+}
+
 VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& layout) {
+    if (!vertex_inputs_supported(key)) return VK_NULL_HANDLE;
     ensure_cache();
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -567,11 +586,11 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
     }
 
     // vertex input
-    VkVertexInputBindingDescription vb[16];
-    VkVertexInputAttributeDescription va[16];
+    VkVertexInputBindingDescription vb[kVertexSlots];
+    VkVertexInputAttributeDescription va[kVertexSlots];
     uint32_t nvb = 0, nva = 0;
-    bool binding_seen[16] = {};
-    for (uint32_t i = 0; i < key.attr_count && i < 16; ++i) {
+    bool binding_seen[kVertexSlots] = {};
+    for (uint32_t i = 0; i < key.attr_count; ++i) {
         const KeyAttr& a = key.attr[i];
         va[nva++] = {a.location, a.binding, static_cast<VkFormat>(a.format), a.offset};
         if (!binding_seen[a.binding]) {
