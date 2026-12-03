@@ -383,7 +383,9 @@ out-of-focus policy. Actual Activity resume, window-focus and surface state
 distinguish Home/Sleep from a transient focus loss. UI callbacks enqueue immutable
 snapshots on a dedicated control executor; neither AM locks nor suspension
 acknowledgements block the UI. The asset-free app exercises an instrumented
-no-SVC indirect loop through real Activity background/resume. This is not Android
+no-SVC indirect loop through real Activity background/resume. Resume snapshots
+`hasWindowFocus()` because Activity recreation can preserve a focused window
+without another focus-change callback. This is not Android
 graphics/audio lifecycle support or evidence of gameplay.
 
 ## Remaining boundaries
@@ -473,7 +475,7 @@ owned-capacity transitions, the full sparse heap's small committed footprint and
 | Runtime host | `runtime/CMakeLists.txt` still rejects non-Windows builds. `android/core` is an explicit portable production subset, not the full runtime, loader/OS startup or game boot. |
 | Guest memory | Experimental `memory_posix.cpp` now implements the API with exact mappings and coherent aliases. Real Android policy/address-space compatibility and independent 4 KiB pages on 16 KiB hosts remain blockers; Windows write-watch is not ported. |
 | Threads and diagnostics | Owned pthread workers and borrowed caller adoption, kernel queues, TLS, diagnostic metadata and the cooperative gate run in the app core. Borrowed-thread join waits for logical release only. Console scheduling and crash capture/profiling remain unported. |
-| Graphics | `runtime/src/gfx/vk_device.cpp` requires Vulkan 1.3, dynamic rendering and synchronization2. `runtime/cmake/gfx_deps.cmake` defines `VK_USE_PLATFORM_WIN32_KHR`. Android surface/lifecycle support and mobile-driver compatibility are unproven. No graphics code is compiled here. |
+| Graphics | Production Vulkan 1.3/dynamic-rendering/synchronization2 is available through the separate [Android graphics component](graphics/README.md). Owned software-emulator surface replacement/pause/recreation retains Device/Renderer and guest NVN resources, rebuilding only WSI. This synthetic core APK does not link graphics; real mobile drivers, game shaders and private guest lifecycle integration remain unverified. |
 | Input | Existing SDL3 platform/input logic needs Android Activity/window focus, suspend/resume, controller and touchscreen integration; touch mappings are not established. |
 | Audio/media | `runtime/src/services/audio_xaudio2.cpp` uses XAudio2/COM, while media paths include Windows Media Foundation. Android sinks/decoders are not implemented. |
 | Packaging | The existing Activity/JNI APK now boots the synthetic runtime core, but has no game-data import, full runtime lifecycle or game packaging. |

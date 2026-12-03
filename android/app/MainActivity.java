@@ -65,6 +65,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onResume() {
         super.onResume();
         resumed = true;
+        focused = hasWindowFocus();
         submit();
     }
     @Override public void onPause() {
