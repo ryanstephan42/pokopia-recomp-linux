@@ -24,7 +24,11 @@ python android/private/prepare_phone.py \
 ```
 
 This tool has no adb/device/install path. It copies one descriptor-pinned APK,
-verifies its signature, ARM64-only external runtime, API29..35/target35,
+and by default requires the public builder's `libpokopia_external.so`.
+For a separately built embedding, explicitly select its one expected basename
+with `--native-library libNAME.so`; the snapshot records that name and still
+rejects extra native libraries, other ABIs and path-like names.
+It verifies its signature, ARM64-only external runtime, API29..35/target35,
 debuggable/no-backup/no-manifest-permission policy and 16 KiB package alignment,
 then writes a SHA-256/certificate manifest and this procedure. The output is a
 fresh 0700 directory with 0600 files; an existing output is never reused.

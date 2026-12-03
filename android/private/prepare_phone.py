@@ -46,7 +46,15 @@ def private_file(path, data):
         os.fsync(stream.fileno())
 
 
-def prepare(apk, sdk, output):
+def native_library_policy(names, library):
+    if not re.fullmatch(r"lib[A-Za-z0-9_]+\.so", library):
+        raise ValueError("native library must be one explicit libNAME.so basename")
+    native = [name for name in names if name.startswith("lib/") and not name.endswith("/")]
+    if native != [f"lib/arm64-v8a/{library}"]:
+        raise ValueError("APK must contain exactly the explicitly selected ARM64 runtime library")
+
+
+def prepare(apk, sdk, output, native_library="libpokopia_external.so"):
     output = output.parent.resolve(strict=True) / output.name
     repository = Path(__file__).resolve().parents[2]
     if output.is_relative_to(repository):
@@ -85,9 +93,7 @@ def prepare(apk, sdk, output):
             raise ValueError("APK has excessive or duplicate entries")
         if any(name.startswith("/") or ".." in name.split("/") for name in names):
             raise ValueError("APK contains an unsafe entry path")
-        if [name for name in names if name.startswith("lib/") and not name.endswith("/")] != [
-                "lib/arm64-v8a/libpokopia_external.so"]:
-            raise ValueError("APK must contain exactly the external ARM64 runtime library")
+        native_library_policy(names, native_library)
     tools = sdk / "build-tools/35.0.1"
 
     def tool(name, *arguments):
@@ -102,7 +108,7 @@ def prepare(apk, sdk, output):
     tool("zipalign", "-c", "-P", "16", "4", target)
     policy = manifest_policy(tool("aapt2", "dump", "badging", target),
                              tool("aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", target))
-    metadata = dict(policy, version=1, apk="test.apk", apk_bytes=before.st_size,
+    metadata = dict(policy, version=1, apk="test.apk", native_library=native_library, apk_bytes=before.st_size,
                     apk_sha256=digest.hexdigest(), certificate_sha256=certificates[0],
                     execution_allowed=False, phone_contacted=False,
                     phone_install_authorized=False, phone_game_data_authorized=False,
@@ -117,11 +123,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument("--native-library", default="libpokopia_external.so",
+                        help="explicit expected ARM64 libNAME.so basename; no discovery or ABI relaxation")
     parser.add_argument("--output", type=Path, required=True,
                         help="absent private directory whose parent already exists")
     args = parser.parse_args()
     try:
-        metadata = prepare(args.apk.absolute(), args.sdk.resolve(strict=True), args.output.absolute())
+        metadata = prepare(args.apk.absolute(), args.sdk.resolve(strict=True), args.output.absolute(),
+                           args.native_library)
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         raise SystemExit(f"Phone preparation failed; no execution permitted: {error}") from error
     print(f"PREPARED ONLY: {metadata['apk_sha256']}; no phone contacted or authorized")

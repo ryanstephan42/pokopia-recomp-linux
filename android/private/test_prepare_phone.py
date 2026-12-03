@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
-from prepare_phone import manifest_policy
+from prepare_phone import manifest_policy, native_library_policy
 
 BADGING = """package: name='org.pokopia.fixture'
 minSdkVersion:'29'
@@ -15,6 +15,17 @@ A: android:extractNativeLibs(0x010104ea)=false
 
 
 class PhonePolicy(unittest.TestCase):
+    def test_native_library_is_an_exact_explicit_single_abi_allowlist(self):
+        native_library_policy(["classes.dex", "lib/arm64-v8a/libowned.so"], "libowned.so")
+        for names, library in (
+            (["lib/arm64-v8a/libowned.so"], "../libowned.so"),
+            (["lib/arm64-v8a/libowned.so"], "libother.so"),
+            (["lib/x86_64/libowned.so"], "libowned.so"),
+            (["lib/arm64-v8a/libowned.so", "lib/arm64-v8a/libother.so"], "libowned.so"),
+        ):
+            with self.subTest(names=names, library=library), self.assertRaises(ValueError):
+                native_library_policy(names, library)
+
     def test_explicit_debug_policy(self):
         self.assertEqual(manifest_policy(BADGING, TREE)["min_sdk"], 29)
 
