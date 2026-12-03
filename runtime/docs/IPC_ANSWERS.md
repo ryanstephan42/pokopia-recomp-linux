@@ -5,8 +5,9 @@ once per (service, command), with counts in the end-of-run summary. Every comman
 (play/ and work/run*/, Nov 2026), plus the ones work/audit/hle.md flags, now has its own answer. Layouts come from Switchbrew where it
 has the id, otherwise from the SDK client proxy (address given).
 
-Unknown-method warnings record PID-descriptor presence, handle/interface
-counts and buffer descriptor counts, not buffer contents or raw arguments.
+The default `Service` unknown-method warning records PID-descriptor presence,
+handle/interface and buffer descriptor counts, not buffer contents or raw
+arguments. This does not change the separate `StubService` diagnostics.
 
 | Service / interface | Cmd | Answer | Why / source |
 |---|---|---|---|
