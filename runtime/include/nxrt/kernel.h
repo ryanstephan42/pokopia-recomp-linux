@@ -224,6 +224,8 @@ void sleep_ns(int64_t ns);               // high-resolution sleep; <= 0 yields
 // synchronization. A borrow must not outlive its operation or pin pages for a wait.
 // The address-only queues below cannot authenticate which caller may hand over a
 // waiter. POSIX mutex SVCs instead use the checked owner-scoped private backend.
+// POSIX address SVCs use checked private adapters over the shared process queue;
+// they retain the guest waiter and treat plain Signal as a non-dereferenced key.
 uint32_t arbitrate_lock(uint32_t owner_handle, uint64_t addr, uint32_t tag);
 uint32_t arbitrate_unlock(uint64_t addr);
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns);

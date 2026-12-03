@@ -615,3 +615,33 @@ worker through the observed 1 ms request, an 80 us poll and the three yield
 variants, then checks sleep expiry, blocked hooks and nested/protected calls
 across suspension. This public-source fixture does not establish a new private
 Android boot or device milestone.
+
+## Checked POSIX address arbitration
+
+The existing sync group now registers SVC `0x34` (WaitForAddress) and `0x35`
+(SignalToAddress) through checked POSIX adapters in `kernel_sync.cpp`.
+Windows keeps its original handlers. Wait types retain upstream numbering:
+0 is less-than, 1 is atomic decrement-and-less-than, and 2 is equality.
+Predicates use signed 32-bit values; mutations wrap as unsigned 32-bit words.
+The SDK-observed type2/value1/timeout-1 request therefore waits for a real
+signal, without decrementing the word or manufacturing success.
+
+The adapters reuse the process-local address queue, kernel lock, priority/FIFO
+wake order and lifecycle-aware wait primitive. Each blocked caller retains its
+actual guest thread even if its public handle closes. Queue removal and timeout
+cleanup happen under the same kernel lock; no mapping borrow crosses a wait.
+Readable pages suffice for non-mutating waits. Decrement and modifying signals
+use permission-checked CAS and recheck access on every operation. A failed
+signal leaves waiters queued and reports the error.
+
+Plain signal type0 only matches an address token, as upstream does; it can wake
+a waiter after that word is decommitted, without reading or writing it.
+Signal types1/2 require a writable word and the expected value. Nonpositive
+counts wake all; positive counts cap the wake count, including the upstream
+type2 count-dependent word update. No console scheduler or blanket success
+handler is added.
+
+The existing `svc_sync` tests now drive these address cases through real SVC
+dispatch instead of directly calling the unchecked legacy helpers. They cover
+predicates, wraparound, permission changes while parked, timeout cleanup,
+count/priority/FIFO signaling and suspension before guest continuation.

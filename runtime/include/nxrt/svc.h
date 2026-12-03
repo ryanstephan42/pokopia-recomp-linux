@@ -50,7 +50,7 @@ void svc_register_thread_group();                          // svc_thread.cpp: th
 void svc_register_thread_query_group();                    // svc_thread_query.cpp: GetThreadPriority (no host scheduling changes)
 void svc_register_thread_core_group();                     // creation/start/exit, affinity and wait using the actual kernel backend
 void svc_register_thread_sleep_group();                    // SleepThread: positive nanoseconds sleep, nonpositive yield, void result
-void svc_register_sync_group();                            // create/signal/clear/reset event and cancel wait; arbitration remains Windows-only
+void svc_register_sync_group();                            // events/cancel; POSIX checked mutex, process-key and address arbitration
 void svc_register_ipc_group();                             // svc_ipc.cpp: ConnectToNamedPort, SendSyncRequest*
 
 // Current size set by svcSetHeapSize (0 before the first call); implemented by the memory group, read by the info group.

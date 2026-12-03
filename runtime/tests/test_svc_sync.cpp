@@ -117,28 +117,48 @@ bool waiting() {
 }
 
 #ifndef _WIN32
-// Direct legacy backend tests use stable RW allocations, not the checked mutex SVC path.
+uint32_t address_wait(uint64_t word, uint32_t type, int32_t value, int64_t timeout) {
+    ::Ctx c{};
+    c.x[0] = word;
+    c.x[1] = 0xabcdef0000000000ull | type;
+    c.x[2] = 0xabcdef0000000000ull | static_cast<uint32_t>(value);
+    c.x[3] = static_cast<uint64_t>(timeout);
+    nxrt::svc_dispatch(&c, 0x34);
+    return static_cast<uint32_t>(c.x[0]);
+}
+
+uint32_t address_signal(uint64_t word, uint32_t type, int32_t value, int32_t count) {
+    ::Ctx c{};
+    c.x[0] = word;
+    c.x[1] = 0xabcdef0000000000ull | type;
+    c.x[2] = 0xabcdef0000000000ull | static_cast<uint32_t>(value);
+    c.x[3] = 0xabcdef0000000000ull | static_cast<uint32_t>(count);
+    nxrt::svc_dispatch(&c, 0x35);
+    return static_cast<uint32_t>(c.x[0]);
+}
+
 struct AddressWait {
     uint64_t word = 0;
     int32_t value = 0;
+    int64_t timeout = -1;
     uint32_t result = ~0u;
     std::atomic<bool> returned{false};
 };
 
 void word_waiter(::Ctx* c) {
-    nxrt::lifecycle::Boundary boundary(nxrt::lifecycle::BoundaryKind::Svc);
     auto& w = *reinterpret_cast<AddressWait*>(c->x[0]);
-    w.result = k::wait_for_address(w.word, 2, w.value, std::numeric_limits<int64_t>::max());
+    w.result = address_wait(w.word, 2, w.value, w.timeout);
     w.returned = true;
 }
 
-uint32_t start_word_waiter(AddressWait& wait) {
+uint32_t start_word_waiter(AddressWait& wait, int priority = 44) {
     constexpr uint64_t entry = 0x100100;
     nxrt::fn_register(entry, word_waiter);
     k::ThreadParams p;
     p.entry = entry;
     p.arg = reinterpret_cast<uint64_t>(&wait);
     p.stack_top = nxrt::mem::alloc_kernel(0x4000) + 0x4000;
+    p.prio = priority;
     const uint32_t handle = k::thread_create(p);
     if (!handle || k::thread_start(handle) != k::kOk) std::_Exit(3);
     return handle;
@@ -799,34 +819,71 @@ NXTEST(readable_event_wait_wakes_times_out_and_cancels) {
 }
 
 #ifndef _WIN32
-NXTEST(address_backend_wraparound_and_extreme_deadline_real_wake) {
+NXTEST(address_svc_conditions_permissions_and_signed_wraparound) {
+    Scope scope;
+    GuestMain main;
+    REQUIRE(main.handle);
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t addr = nxrt::mem::alloc_kernel(page);
+    REQUIRE(addr);
+    CHECK_EQ(address_wait(addr, 0, 0, 0), k::kInvalidState);
+    CHECK_EQ(address_wait(addr, 1, 0, 0), k::kInvalidState);
+    CHECK_EQ(address_wait(addr, 2, 1, 0), k::kInvalidState);
+    CHECK_EQ(address_wait(addr, 0, 1, 0), k::kTimedOut);
+    CHECK_EQ(address_wait(addr, 2, 0, 0), k::kTimedOut);
+    CHECK_EQ(address_wait(addr + 1, 2, 0, 0), k::kInvalidAddress);
+    CHECK_EQ(address_signal(addr + 1, 0, 0, 1), k::kInvalidAddress);
+    CHECK_EQ(address_wait(addr, 3, 0, 0), k::kInvalidEnum);
+    CHECK_EQ(address_signal(addr, 3, 0, 1), k::kInvalidEnum);
+    for (uint64_t bad : {uint64_t{0}, nxrt::mem::kGuestVaEnd}) {
+        CHECK_EQ(address_wait(bad, 2, 0, 0), k::kInvalidMemoryState);
+        CHECK_EQ(address_signal(bad, 1, 0, 1), k::kInvalidMemoryState);
+    }
+    REQUIRE(nxrt::mem::protect(addr, page, nxrt::mem::Prot::R));
+    CHECK_EQ(address_wait(addr, 0, 1, 0), k::kTimedOut);
+    CHECK_EQ(address_wait(addr, 2, 0, 0), k::kTimedOut);
+    CHECK_EQ(address_wait(addr, 1, 1, 0), k::kInvalidMemoryState);
+    CHECK_EQ(address_signal(addr, 1, 0, 1), k::kInvalidMemoryState);
+    CHECK_EQ(address_signal(addr, 2, 0, 1), k::kInvalidMemoryState);
+    REQUIRE(nxrt::mem::protect(addr, page, nxrt::mem::Prot::None));
+    CHECK_EQ(address_wait(addr, 2, 0, 0), k::kInvalidMemoryState);
+    REQUIRE(nxrt::mem::protect(addr, page, nxrt::mem::Prot::RW));
+    REQUIRE(nxrt::mem::atomic_store_u32(addr, 0x7fffffffu));
+    CHECK_EQ(address_signal(addr, 1, INT32_MAX, 1), k::kOk);
+    uint32_t value = 0;
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, value));
+    CHECK_EQ(value, 0x80000000u);
+    CHECK_EQ(address_wait(addr, 1, 0, 0), k::kTimedOut);
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, value));
+    CHECK_EQ(value, 0x7fffffffu);
+    CHECK_EQ(address_signal(addr, 2, INT32_MAX, 0), k::kOk);
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, value));
+    CHECK_EQ(value, 0x80000000u);
+    CHECK_EQ(address_signal(addr, 1, 0, 1), k::kInvalidState);
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_EQ(address_wait(addr, 2, INT32_MIN, 10000000), k::kTimedOut);
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(10));
+    CHECK(queued("WaitForAddress", 0));
+}
+
+NXTEST(address_svc_extreme_deadline_and_broadcast_preserve_lifecycle_gate) {
     Scope scope;
     REQUIRE(nxrt::mem::init());
     const uint64_t addr = nxrt::mem::alloc_kernel(0x1000);
     REQUIRE(addr != 0);
-    auto* word = reinterpret_cast<uint32_t*>(addr);
-    *word = 0x7fffffffu;
-    CHECK_EQ(k::signal_to_address(addr, 1, INT32_MAX, 1), k::kOk);
-    CHECK_EQ(*word, 0x80000000u);
-    CHECK_EQ(k::wait_for_address(addr, 1, 0, 0), k::kTimedOut);
-    CHECK_EQ(*word, 0x7fffffffu);
-    CHECK_EQ(k::signal_to_address(addr, 2, INT32_MAX, 0), k::kOk);
-    CHECK_EQ(*word, 0x80000000u);
-    CHECK_EQ(k::signal_to_address(addr, 1, 0, 1), k::kInvalidState);
-    CHECK_EQ(k::wait_for_address(addr + 1, 2, 0, 0), k::kInvalidAddress);
-    CHECK_EQ(k::signal_to_address(addr + 1, 0, 0, 1), k::kInvalidAddress);
-    CHECK_EQ(k::wait_for_address(addr, 3, 0, 0), k::kInvalidEnum);
-    CHECK_EQ(k::signal_to_address(addr, 3, 0, 1), k::kInvalidEnum);
-
+    REQUIRE(nxrt::mem::atomic_store_u32(addr, 0x80000000u));
     AddressWait a, b;
     a.word = b.word = addr;
     a.value = b.value = INT32_MIN;
+    a.timeout = std::numeric_limits<int64_t>::max();
     const uint32_t first = start_word_waiter(a), second = start_word_waiter(b);
     CHECK(wait_until([] { return queued("WaitForAddress", 2); }));
     const uint64_t generation = nxrt::lifecycle::set_suspended(true);
     CHECK(nxrt::lifecycle::wait_suspended(generation, 5000));
-    CHECK_EQ(k::signal_to_address(addr, 2, INT32_MIN, 0), k::kOk);
-    CHECK_EQ(*word, 0x7fffffffu);  // broadcast decrements once, not twice
+    CHECK_EQ(address_signal(addr, 2, INT32_MIN, 0), k::kOk);
+    uint32_t word = 0;
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, word));
+    CHECK_EQ(word, 0x7fffffffu);  // broadcast decrements once, not twice
     CHECK(!a.returned.load() && !b.returned.load());
     nxrt::lifecycle::set_suspended(false);
     join(first);
@@ -847,9 +904,67 @@ NXTEST(address_wait_diagnostics_do_not_read_a_decommitted_word) {
     CHECK(!nxrt::mem::is_mapped(wait.word, 4));
     CHECK(queued("WaitForAddress"));
     // Plain signaling only looks up the address in the queue, not its contents.
-    CHECK_EQ(k::signal_to_address(wait.word, 0, 0, 1), k::kOk);
+    CHECK_EQ(address_signal(wait.word, 0, 0, 1), k::kOk);
     join(handle);
     CHECK_EQ(wait.result, k::kOk);
+}
+
+NXTEST(address_svc_modifying_signals_recheck_memory_and_leave_failed_waiters_queued) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    AddressWait wait;
+    wait.word = nxrt::mem::alloc_kernel(page);
+    wait.value = 1; // observed boot tuple: type2/value1/timeout-1
+    REQUIRE(wait.word);
+    REQUIRE(nxrt::mem::atomic_store_u32(wait.word, 1));
+    const auto handle = start_word_waiter(wait);
+    CHECK(wait_until([] { return queued("WaitForAddress"); }));
+    REQUIRE(nxrt::mem::protect(wait.word, page, nxrt::mem::Prot::R));
+    CHECK_EQ(address_signal(wait.word, 1, 1, 1), k::kInvalidMemoryState);
+    CHECK_EQ(address_signal(wait.word, 2, 1, 1), k::kInvalidMemoryState);
+    CHECK(queued("WaitForAddress") && !wait.returned);
+    REQUIRE(nxrt::mem::protect(wait.word, page, nxrt::mem::Prot::RW));
+    CHECK_EQ(address_signal(wait.word, 1, 0, 1), k::kInvalidState);
+    CHECK(queued("WaitForAddress") && !wait.returned);
+    CHECK_EQ(address_signal(wait.word, 1, 1, 1), k::kOk);
+    join(handle);
+    uint32_t word = 0;
+    REQUIRE(nxrt::mem::atomic_load_u32(wait.word, word));
+    CHECK_EQ(word, 2u);
+    CHECK_EQ(wait.result, k::kOk);
+}
+
+NXTEST(address_svc_count_modification_wakes_priority_then_fifo) {
+    Scope scope;
+    REQUIRE(nxrt::mem::init());
+    const uint64_t addr = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(addr);
+    REQUIRE(nxrt::mem::atomic_store_u32(addr, 7));
+    AddressWait low, first, second;
+    low.word = first.word = second.word = addr;
+    low.value = first.value = second.value = 7;
+    const auto low_handle = start_word_waiter(low, 50);
+    CHECK(wait_until([] { return queued("WaitForAddress", 1); }));
+    const auto first_handle = start_word_waiter(first, 35);
+    CHECK(wait_until([] { return queued("WaitForAddress", 2); }));
+    const auto second_handle = start_word_waiter(second, 35);
+    CHECK(wait_until([] { return queued("WaitForAddress", 3); }));
+    CHECK_EQ(address_signal(addr, 2, 7, 1), k::kOk);
+    join(first_handle);
+    CHECK(!low.returned && !second.returned);
+    CHECK_EQ(address_signal(addr, 2, 7, 1), k::kOk);
+    join(second_handle);
+    CHECK(!low.returned);
+    CHECK_EQ(address_signal(addr, 2, 7, 1), k::kOk);
+    join(low_handle);
+    uint32_t word = 0;
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, word));
+    CHECK_EQ(word, 6u);
+    CHECK_EQ(address_signal(addr, 2, 6, 1), k::kOk);
+    REQUIRE(nxrt::mem::atomic_load_u32(addr, word));
+    CHECK_EQ(word, 7u);
+    CHECK(first.result == k::kOk && second.result == k::kOk && low.result == k::kOk);
 }
 
 NXTEST(extreme_wait_synchronization_deadline_is_not_an_immediate_timeout) {

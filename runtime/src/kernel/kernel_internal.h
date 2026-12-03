@@ -34,6 +34,8 @@ uint32_t arbitrate_lock_user(uint32_t owner, uint64_t address, uint32_t tag);
 uint32_t arbitrate_unlock_user(uint64_t address);
 uint32_t wait_process_key_user(uint64_t address, uint64_t key, uint32_t tag, int64_t timeout_ns);
 void signal_process_key_user(uint64_t key, int32_t count);
+uint32_t wait_for_address_user(uint64_t address, uint32_t type, int32_t value, int64_t timeout_ns);
+uint32_t signal_to_address_user(uint64_t address, uint32_t type, int32_t value, int32_t count);
 void mutex_thread_exited_locked(KThread& thread);
 void mutex_reset_locked();
 void mutex_report_locked(std::string& report);

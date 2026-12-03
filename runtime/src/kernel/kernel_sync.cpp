@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <new>
 #include <string>
 #include <atomic>
 #include <vector>
@@ -20,6 +21,9 @@
 #include "nxrt/kernel.h"
 #include "nxrt/lifecycle.h"
 #include "nxrt/log.h"
+#ifndef _WIN32
+#include "nxrt/memory.h"
+#endif
 
 namespace nxrt::kernel {
 namespace detail {
@@ -366,6 +370,97 @@ uint32_t signal_to_address(uint64_t addr, uint32_t type, int32_t value, int32_t 
     }
     return kOk;
 }
+
+#ifndef _WIN32
+namespace detail {
+namespace {
+uint32_t address_refused(const char* operation, uint32_t result, const char* reason) {
+    NXLOG_W("kernel", "%s: %s", operation, reason);
+    return result;
+}
+
+uint32_t check_user_address(const char* operation, uint64_t address, uint32_t type) {
+    if (address >= mem::kGuestVaEnd)
+        return address_refused(operation, kInvalidMemoryState, "address outside the guest user range");
+    if (address & 3)
+        return address_refused(operation, kInvalidAddress, "unaligned arbitration word");
+    if (type > 2)
+        return address_refused(operation, kInvalidEnum, "unknown arbitration type");
+    return kOk;
+}
+}
+
+uint32_t wait_for_address_user(uint64_t addr, uint32_t type, int32_t value, int64_t timeout_ns) {
+    if (const auto result = check_user_address("WaitForAddress", addr, type)) return result;
+    auto* current = current_thread();
+    auto me = current ? current->self.lock() : nullptr;
+    if (!me) return address_refused("WaitForAddress", kInvalidState, "no current guest thread");
+    std::lock_guard lock(g_k);
+    if (timeout_ns) {
+        try {
+            g_addr_waiters.reserve(g_addr_waiters.size() + 1);
+        } catch (const std::bad_alloc&) {
+            return address_refused("WaitForAddress", kOutOfMemory, "waiter allocation failed");
+        }
+    }
+    uint32_t word = 0;
+    if (!mem::atomic_load_u32(addr, word))
+        return address_refused("WaitForAddress", kInvalidMemoryState, "arbitration word is not readable");
+    for (;;) {
+        const int32_t cur = static_cast<int32_t>(word);
+        if (type == 2 ? cur != value : cur >= value) return kInvalidState;
+        if (type != 1) break;
+        const auto result = mem::atomic_compare_exchange_u32(addr, word, word - 1u);
+        if (result == mem::AtomicCompareExchange::Inaccessible)
+            return address_refused("WaitForAddress", kInvalidMemoryState, "arbitration word is not writable");
+        if (result == mem::AtomicCompareExchange::Exchanged) break;
+    }
+    if (!timeout_ns) return kTimedOut;
+    me->wake = false;
+    me->wait_addr = addr;
+    me->wait_result = kOk;
+    g_addr_waiters.push_back(me.get());
+    // Retain the actual guest thread above the lock, not a handle lookup or a
+    // borrowed guest word. g_k serializes predicate/enqueue against signaling.
+    struct Registration {
+        KThread* thread;
+        ~Registration() {
+            remove_from(g_addr_waiters, thread);
+            thread->wait_addr = 0;
+        }
+    } registration{me.get()};
+    if (!block_on_wake(*me, timeout_ns)) return kTimedOut;
+    return me->wait_result;
+}
+
+uint32_t signal_to_address_user(uint64_t addr, uint32_t type, int32_t value, int32_t count) {
+    if (const auto result = check_user_address("SignalToAddress", addr, type)) return result;
+    std::lock_guard lock(g_k);
+    if (type) {
+        uint32_t expected = static_cast<uint32_t>(value), updated = expected + 1u;
+        if (type == 2) {
+            const auto waiting = static_cast<size_t>(std::count_if(g_addr_waiters.begin(), g_addr_waiters.end(),
+                [&](const KThread* thread) { return thread->wait_addr == addr; }));
+            if (waiting)
+                updated = count <= 0 || waiting <= static_cast<size_t>(count) ? expected - 1u : expected;
+        }
+        const auto result = mem::atomic_compare_exchange_u32(addr, expected, updated);
+        if (result == mem::AtomicCompareExchange::Inaccessible)
+            return address_refused("SignalToAddress", kInvalidMemoryState, "arbitration word is not writable");
+        if (result == mem::AtomicCompareExchange::Different) return kInvalidState;
+    }
+    // Plain Signal uses an address token, not its contents, even if the mapping
+    // disappeared while waiting. Modifying variants recheck access before waking.
+    for (int64_t n = 0; count <= 0 || n < count; ++n) {
+        auto* thread = pick_best(g_addr_waiters, &KThread::wait_addr, addr);
+        if (!thread) break;
+        remove_from(g_addr_waiters, thread);
+        wake_thread(*thread);
+    }
+    return kOk;
+}
+}
+#endif
 
 uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t timeout_ns, int32_t* index_out) {
     if (count < 0 || count > 0x40) return kOutOfRange;

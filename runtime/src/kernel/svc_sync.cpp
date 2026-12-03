@@ -89,6 +89,16 @@ void svc_wait_process_key(::Ctx* c) {
 void svc_signal_process_key(::Ctx* c) {
     detail::signal_process_key_user(c->x[0], static_cast<int32_t>(c->x[1]));
 }
+
+void svc_wait_for_address(::Ctx* c) {
+    svc_ret(c, detail::wait_for_address_user(c->x[0], static_cast<uint32_t>(c->x[1]),
+                                           static_cast<int32_t>(c->x[2]), static_cast<int64_t>(c->x[3])));
+}
+
+void svc_signal_to_address(::Ctx* c) {
+    svc_ret(c, detail::signal_to_address_user(c->x[0], static_cast<uint32_t>(c->x[1]),
+                                            static_cast<int32_t>(c->x[2]), static_cast<int32_t>(c->x[3])));
+}
 #endif
 }
 
@@ -103,15 +113,10 @@ void svc_register_sync_group() {
     svc_register(0x1B, svc_arbitrate_unlock);
     svc_register(0x1C, svc_wait_process_key);
     svc_register(0x1D, svc_signal_process_key);
+    svc_register(0x34, svc_wait_for_address);
+    svc_register(0x35, svc_signal_to_address);
 #endif
-    // POSIX still leaves 0x34..0x35 unregistered.
-    // is_mapped accepts read-only pages; vm_query is independent guest metadata,
-    // not the actual page permissions. Neither retains a mapping across an atomic.
-    // Exposure needs permission-aware, short-lived memory borrows (never across a
-    // park), including a fresh access when signaling.
-    // Those legacy queues also need owner-scoped waiters and retained non-pseudo thread
-    // handles, not just address matching. Horizon stores the caller's tag verbatim;
-    // it resolves the owner when contending/reacquiring, not by authenticating tags.
-    // Checked POSIX mutex/process-key SVCs use mutex_posix.cpp; Windows keeps its thread group.
+    // POSIX uses checked atomics and retained guest threads, never the legacy
+    // raw-word adapters. Windows keeps its thread-group registration.
 }
 }
