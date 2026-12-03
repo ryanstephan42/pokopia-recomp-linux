@@ -16,6 +16,8 @@
 // Lookup, per slot: a real dump file in [pl] font_dir (FontStandard.bfttf ... in BFTTF form, decrypted here) replaces its slot; otherwise the
 // first existing DejaVuSans.ttf of: [pl] font_dir, fonts\ next to the exe, assets\fonts\ under the working directory, the exe's folder.
 // When no TTF at all is found every slot still gets its 8-byte header with size 0 and a warning is logged once.
+// POSIX policy: only an explicitly provisioned [pl] font_dir/DejaVuSans.ttf is considered. No console dumps, system font paths or
+// implicit working-directory search. Choosing and packaging an openly licensed font is the embedding's responsibility.
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -44,6 +46,7 @@ constexpr uint32_t kSharedSize = 0x1100000;   // map size the guest uses (Switch
 constexpr uint32_t kFontCount = 6;
 constexpr uint32_t kBfttfMagic = 0x18029A7F;
 constexpr uint32_t kSizeKey = 0x49621806;      // XORed with the size in the header
+#ifdef _WIN32
 constexpr uint32_t kFileKey = 0x06186249;      // XORed with every little-endian word of a BFTTF file (and its magic)
 
 // SharedFontType (Switchbrew): 0 Standard (Japan, US, Europe), 1 Chinese Simplified, 2 Extended Chinese Simplified, 3 Chinese Traditional,
@@ -53,6 +56,7 @@ constexpr const char* kDumpNames[kFontCount] = {
     "FontStandard.bfttf",          "FontChineseSimplified.bfttf", "FontChineseSimplifiedExtension.bfttf",
     "FontChineseTraditional.bfttf", "FontKorean.bfttf",           "FontNintendoExtended.bfttf",
 };
+#endif
 
 struct Slot {
     uint32_t offset = 0;   // offset of the font data in the shared memory (the 8-byte header is just before it)
@@ -87,9 +91,11 @@ void put_be32(uint8_t* p, uint32_t v) {
     p[2] = uint8_t(v >> 8);
     p[3] = uint8_t(v);
 }
+#ifdef _WIN32
 uint32_t get_le32(const uint8_t* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
+#endif
 
 bool read_file(const std::filesystem::path& p, std::vector<uint8_t>& out) {
     out.clear();
@@ -104,6 +110,7 @@ bool read_file(const std::filesystem::path& p, std::vector<uint8_t>& out) {
 }
 
 // A BFTTF file: magic word (little-endian, XOR key), size word (skipped), then the TTF as little-endian words XOR key. Ryujinx's DecryptFont.
+#ifdef _WIN32
 bool decode_bfttf(const std::vector<uint8_t>& raw, std::vector<uint8_t>& out) {
     out.clear();
     if (raw.size() < 8 || (get_le32(raw.data()) ^ kFileKey) != kBfttfMagic) return false;
@@ -114,25 +121,24 @@ bool decode_bfttf(const std::vector<uint8_t>& raw, std::vector<uint8_t>& out) {
 }
 
 std::filesystem::path exe_dir() {
-#ifdef _WIN32
     char buf[MAX_PATH];
     const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return {};
     return std::filesystem::path(buf).parent_path();
-#else
-    return {};
-#endif
 }
+#endif
 
 // The DejaVu Sans fallback: the first existing candidate wins.
 std::vector<uint8_t> load_fallback(const std::filesystem::path& dir) {
-    std::error_code ec;
     std::vector<std::filesystem::path> cands;
     if (!dir.empty()) cands.push_back(dir / "DejaVuSans.ttf");
+#ifdef _WIN32
+    std::error_code ec;
     const std::filesystem::path ex = exe_dir();
     if (!ex.empty()) cands.push_back(ex / "fonts" / "DejaVuSans.ttf");
     cands.push_back(std::filesystem::current_path(ec) / "assets" / "fonts" / "DejaVuSans.ttf");
     if (!ex.empty()) cands.push_back(ex / "DejaVuSans.ttf");
+#endif
     for (const auto& p : cands) {
         std::vector<uint8_t> v;
         if (read_file(p, v)) {
@@ -159,6 +165,7 @@ void build(State& st) {
     for (uint32_t i = 0; i < kFontCount; ++i) {
         std::vector<uint8_t> font;
         const char* from = "none";
+#ifdef _WIN32
         if (!dir.empty()) {
             std::vector<uint8_t> raw;
             if (read_file(dir / kDumpNames[i], raw)) {
@@ -168,6 +175,7 @@ void build(State& st) {
                     NXLOG_W("pl", "%s is not a BFTTF file: the DejaVu fallback takes its slot", (dir / kDumpNames[i]).string().c_str());
             }
         }
+#endif
         if (font.empty() && !fallback.empty()) {
             font = fallback;
             from = "fallback";
@@ -190,7 +198,11 @@ void build(State& st) {
     }
     if (ttf_slots == 0 && !warned) {
         warned = true;
+#ifdef _WIN32
         NXLOG_W("pl", "no TTF font found (no fonts/ or assets/fonts/DejaVuSans.ttf, no [pl] font_dir): every shared font is empty");
+#else
+        NXLOG_W("pl", "no explicitly provisioned open font at [pl] font_dir/DejaVuSans.ttf: every shared font is empty; console/system fonts are not loaded");
+#endif
     }
 }
 

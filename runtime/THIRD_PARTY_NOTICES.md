@@ -280,9 +280,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 `src/services/fs_romfs.cpp` adapts yuzu's `src/core/file_sys/fsmitm_romfsbuild.cpp`. `src/services/audio_out.cpp` and `src/services/vi_nv.cpp` take layouts from Eden and yuzu, which ScarletNX also ports (ScarletNX is covered above). `src/services/hid_shm.h` follows the Eden HID layout as cross-checked through ScarletNX; its offsets are Ryujinx's (see the Ryujinx section). The upstream licence is GPL-2.0-or-later; Eden's copies of the same files are marked GPL-3.0-or-later. nxrt is GPL-3.0-or-later, and GPL-2.0-or-later code may be used under GPL-3.0. The GPL-2.0 text, with a header naming these files, is `licenses/LICENSE.yuzu-Eden.GPL-2.0.txt` in the release (source: `tools/release/licenses/LICENSE.yuzu-Eden.GPL-2.0.txt`).
 
-## DejaVu fonts (Bitstream Vera licence, reference only)
+## DejaVu fonts (Bitstream Vera licence)
 
-`src/services/pl.cpp` uses DejaVu Sans (`DejaVuSans.ttf`) as the fallback shared font. The font file is not in this worktree. Its licence text is `assets/fonts/LICENSE-DejaVu.txt` (in the `svc-pl` worktree, with the font at `assets/fonts/DejaVuSans.ttf`), the Bitstream Vera licence as the DejaVu fonts name it. Not copied here.
+`src/services/pl.cpp` uses the tracked `assets/fonts/DejaVuSans.ttf` as the fallback shared font. Its full licence is
+`assets/fonts/LICENSE-DejaVu.txt`: the Bitstream Vera licence, with DejaVu changes in the public domain and the additional notices
+contained in that file. Distributions, including Android APKs, must include the licence alongside the font. No console font data
+is bundled; POSIX shared-font loading does not search for console dumps or host system fonts.
 
 ## AMD FidelityFX SDK v1.1.4, FSR 1 shader headers (MIT)
 

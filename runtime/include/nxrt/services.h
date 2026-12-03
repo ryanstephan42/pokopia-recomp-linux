@@ -39,6 +39,18 @@ void register_aoc_service(AddOnContentInventory inventory = AddOnContentInventor
 void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.
 void register_csrng_service();
+// Upstream deliberate offline/no-device answers (stpl:u, caps, mii, nfc/nfp, etc.).
+// POSIX leaves csrng, aoc:u and the durable ectx writer to their explicit registration APIs.
+void register_misc();
+void misc_reset();
+// Shared-font plumbing. POSIX reads only an explicitly provisioned open DejaVuSans.ttf
+// from [pl] font_dir; no console dumps or system fonts. Missing fonts are logged empty slots.
+void register_pl();
+void pl_reset();
+// Upstream offline network services, including friends, SSL contexts and BCAT.
+// No host networking is enabled; unknown commands still fail.
+void register_network();
+void network_reset();
 #ifndef _WIN32
 // Explicit account-switch policy: application metadata or an embedding's documented port/user setting.
 // Unconfigured remains unknown/refused; registration does not discover accounts or saves.

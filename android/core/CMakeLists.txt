@@ -3,6 +3,7 @@ if(WIN32)
   message(FATAL_ERROR "The experimental Android runtime core requires Linux/Android")
 endif()
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 set(runtime "${CMAKE_CURRENT_LIST_DIR}/../../runtime")
 add_library(nxrt_posix_memory STATIC "${runtime}/src/mem/memory_posix.cpp")
 target_include_directories(nxrt_posix_memory PUBLIC "${runtime}/include")
@@ -49,18 +50,22 @@ target_sources(nxrt_android_core PRIVATE
   "${runtime}/src/services/common.cpp"
   "${runtime}/src/services/acc.cpp"
   "${runtime}/src/services/am.cpp"
+  "${runtime}/src/services/album.cpp"
   "${runtime}/src/services/aoc.cpp"
   "${runtime}/src/services/ectx_posix.cpp"
   "${runtime}/src/services/fs.cpp"
   "${runtime}/src/services/synthetic_save.cpp"
   "${runtime}/src/services/fs_romfs.cpp"
+  "${runtime}/src/services/misc.cpp"
   "${runtime}/src/services/network.cpp"
+  "${runtime}/src/services/pl.cpp"
   "${runtime}/src/services/power.cpp"
   "${runtime}/src/services/random.cpp"
   "${runtime}/src/services/settings.cpp"
+  "${runtime}/src/services/swkbd_prompt.cpp"
   "${runtime}/src/services/time.cpp"
   "${runtime}/src/services/timezone.cpp")
-target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads)
+target_link_libraries(nxrt_android_core PUBLIC nxrt_posix_memory Threads::Threads ZLIB::ZLIB)
 target_include_directories(nxrt_android_core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../recomp/include")
 target_compile_features(nxrt_android_core PUBLIC cxx_std_20)
 target_compile_options(nxrt_android_core PRIVATE -Wall -Wextra -Werror)

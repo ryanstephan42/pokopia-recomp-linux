@@ -26,8 +26,6 @@
 #include "nxrt/log.h"
 #include "services_internal.h"
 
-#include <windows.h>
-
 namespace nxrt::services {
 
 namespace {
@@ -613,6 +611,7 @@ std::shared_ptr<Service> make_olsc() {
 
 // ---- ectx:aw ----------------------------------------------------------------------------------------------------------------------
 // Error-context writer: the registrar takes the context and drops it.
+#ifdef _WIN32
 std::shared_ptr<Service> make_ectx_registrar() {
     return make_iface("nn::err::context::IContextRegistrar", [](Service& s) {
         s.add_cmd(0, "Complete", [](Request&, Response& rsp) -> uint32_t {
@@ -629,6 +628,7 @@ std::shared_ptr<Service> make_ectx() {
         });
     });
 }
+#endif
 
 // ---- pcm and banana ---------------------------------------------------------------------------------------------------------------
 // pcm: the interface has no command table in the sources read (Ryubing's IManager is empty; Switchbrew lists pcm as not present on
@@ -818,11 +818,15 @@ std::shared_ptr<ipc::Service> make_streamplay_user() {
 
 void register_misc() {
     add("stpl:u", [] { return make_streamplay_user(); });
+#ifdef _WIN32
     register_csrng_service();
+#endif
     add("ldr:ro", [] { return make_ro(); });
     add("mm:u", [] { return make_mm(); });
     add("hwopus", [] { return make_hwopus(); });
+#ifdef _WIN32
     register_aoc_service();
+#endif
     add("caps:u", [] { return make_album_app(); });
     add("caps:su", [] { return make_screenshot_app(); });
     add("mii:u", [] { return make_mii_static(); });
@@ -830,7 +834,9 @@ void register_misc() {
     add("nfc:user", [] { return make_user_manager("nn::nfc::detail::IUserManager", &make_nfc_user); });
     add("nfc:mf:u", [] { return make_user_manager("nn::nfc::mifare::detail::IUserManager", &make_mifare_user); });
     add("nfp:user", [] { return make_user_manager("nn::nfp::detail::IUserManager", &make_nfp_user); });
+#ifdef _WIN32
     add("ectx:aw", [] { return make_ectx(); });
+#endif
     add("pcm", [] { return make_iface("pcm", [](Service&) {}); });
     add("banana", [] { return std::make_shared<BananaService>(); });
     add("htc", [] { return make_tma("nn::tma::IHtcManager", htc_cmds()); });
@@ -848,7 +854,9 @@ void misc_reset() {
         for (auto& sl : s.slots) sl = MmSlot{};
     }
     MiscEvents& e = events();
+#ifdef _WIN32
     aoc_reset();
+#endif
     e.nfc_available.clear();
     e.nfc_activate.clear();
     e.nfc_deactivate.clear();

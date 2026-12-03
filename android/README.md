@@ -520,3 +520,53 @@ Milestones remain separate: toolchain cross-build; Android app boot; graphics
 initialization; real saved-world gameplay. None follows merely from a HIPC
 component result. Device model/SoC, Android version, RAM and driver information
 are needed before planning graphics/device validation or making performance claims.
+
+## Upstream offline service coverage
+
+The core also compiles the production `misc`, `pl`, `album` and `swkbd_prompt`
+translation units. Embeddings opt in with `register_misc()`, `register_pl()`
+and the already-portable `register_network()`; no blanket `register_all()`
+or zero-result stub mode is enabled. Misc registration on POSIX deliberately
+does not replace the separately configured CSPRNG, add-on inventory or durable
+error-context writer.
+
+The PC-proven answers in [IPC_ANSWERS.md](../runtime/docs/IPC_ANSWERS.md) are
+preserved: GameShare work buffers and zeroed guest-input shared memory permit
+the offline setup path, while actual streaming still fails. Mii/friends/album
+lists are empty, NFC/NFP have no devices, and online backup settings are
+process-local metadata, not a cloud connection. These are explicit upstream
+answers, not evidence that the underlying online/device features exist.
+
+Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
+every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
+and set `[pl] font_dir` to that directory. POSIX does not load console BFTTF
+dumps or search host system fonts. Missing fonts are logged empty slots;
+missing CJK and console-symbol glyphs match the PC fallback's limitations.
+The existing Windows dump decoder/search is unchanged.
+
+Screenshot IPC uses zlib (the host/NDK library) instead of WIC to write real
+24-bit RGB PNGs, dropping alpha as upstream does. Set `[album] dir` to an
+absolute writable app-private directory; POSIX relative paths use the working
+directory, not Android's `app_process` executable location. Upstream's logged
+zero-entry response on missing image data or host write failure is preserved.
+
+The keyboard question/answer broker is portable and remains default-off.
+An actual host UI must enable it, poll `swkbdui::pending`, and submit text or
+cancellation with `answer`; compiling the broker creates no Android UI.
+The separate POSIX `CreateLibraryApplet` gate remains unchanged, so this is
+plumbing for the embedding, not a claim that keyboard applets can launch yet.
+
+Focused, public-source checks use the production sm:/HIPC dispatch and handles,
+the tracked open font, and a generated RGBA image (no game or console data):
+
+```sh
+flock -w 120 /tmp/pokopia-light.lock timeout 600 sh -c '
+  cmake -S android/core/tests -B android/build/services-host -G Ninja &&
+  cmake --build android/build/services-host --target nxrt_posix_service_tests -j2 &&
+  ctest --test-dir android/build/services-host -R "^services$" --output-on-failure'
+```
+
+The same target cross-builds with the NDK toolchain, `ANDROID_PLATFORM=android-26`
+and either `ANDROID_ABI=x86_64` or `arm64-v8a`, with `-Werror`. These checks do
+not demonstrate Android gameplay, rendered text, a host keyboard UI or phone
+storage integration; those remain the embedding's integration work.

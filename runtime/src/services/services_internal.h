@@ -43,7 +43,7 @@ void register_vi_nv();       void vi_nv_reset();       // vi_nv.cpp       vi:u (
 
 // album.cpp: caps:su (photos saved as PNG into the album folder), registered by register_misc().
 std::shared_ptr<ipc::Service> make_screenshot_app();
-// The album folder: [album] dir (default "album"), a relative path taken from the exe's folder.
+// The album folder: [album] dir (default "album"), relative to the exe on Windows, the working directory on POSIX.
 std::filesystem::path album_dir();
 // Writes `width` x `height` linear RGBA8 pixels as a 24-bit PNG (alpha dropped). False, with the failing step in `err`, on error.
 bool album_write_png(const std::filesystem::path& file, const uint8_t* rgba, uint32_t width, uint32_t height, std::string* err);

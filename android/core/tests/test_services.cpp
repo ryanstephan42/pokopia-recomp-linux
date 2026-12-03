@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Public upstream IPC answers through sm:/HIPC, production handles and shared memory.
+#include "svc_test_util.h"
+#include "nxrt/config.h"
+#include "nxrt/services_api.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <iterator>
+#include <thread>
+#include <unistd.h>
+#include <zlib.h>
+
+NXTEST_GROUP(services)
+
+using namespace nxrt;
+
+namespace {
+struct Environment {
+    Environment() {
+        config_clear();
+        ipc::registry_reset();
+        kernel::handles_reset();
+        CHECK(mem::init());
+        services::register_misc();
+        services::misc_reset();
+    }
+    ~Environment() {
+        ipc::registry_reset();
+        kernel::handles_reset();
+        services::pl_reset();
+        mem::shutdown();
+        config_clear();
+    }
+};
+
+struct Directory {
+    std::filesystem::path path;
+    Directory() {
+        auto pattern = (std::filesystem::current_path() / "services-test-XXXXXX").string();
+        const char* made = mkdtemp(pattern.data());
+        CHECK(made != nullptr);
+        if (made) path = made;
+    }
+    ~Directory() {
+        if (!path.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+            CHECK(!error);
+        }
+    }
+};
+
+uint8_t* guest_buffer(size_t size) {
+    const uint64_t address = mem::alloc_kernel(size);
+    CHECK(address != 0);
+    return reinterpret_cast<uint8_t*>(address);
+}
+
+bool event_signaled(const nxsvc::Reply& reply) {
+    CHECK(reply.ok());
+    CHECK_EQ(reply.copy.size(), 1u);
+    if (reply.copy.size() != 1) return false;
+    auto event = kernel::handle_as<kernel::KEvent>(reply.copy[0]);
+    CHECK(event != nullptr);
+    return event && event->state->signaled.load();
+}
+
+uint32_t be32(const uint8_t* p) {
+    return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
+}
+
+std::vector<uint8_t> read_file(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    CHECK(input.good());
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+} // namespace
+
+NXTEST(misc_does_not_replace_explicit_platform_providers) {
+    Environment env;
+    for (const char* name : {"csrng", "aoc:u", "ectx:aw"}) {
+        auto provider = std::make_shared<ipc::Service>(name);
+        ipc::register_service(name, [provider] { return provider; });
+        services::register_misc();
+        CHECK(ipc::make_service(name) == provider);
+    }
+    auto ro = nxsvc::connect("ldr:ro");
+    REQUIRE(ro.valid());
+    CHECK(ro.call(4, nxsvc::Args().with_pid().u64(0)).ok());
+    CHECK_EQ(ro.call(0).result, 0x80816u);
+    CHECK_EQ(ro.call(999).result, kernel::kStubService);
+}
+
+NXTEST(streamplay_host_setup_preserves_offline_answers) {
+    Environment env;
+    auto factory = nxsvc::connect("stpl:u");
+    REQUIRE(factory.valid());
+    auto created = factory.call(0);
+    REQUIRE(created.ok());
+    auto user = factory.sub(created);
+    REQUIRE(user.valid());
+    for (uint8_t type : {uint8_t{0}, uint8_t{1}}) {
+        const auto args = nxsvc::Args().u8(type).u8(2).pad(2).u32(3).with_pid();
+        auto required = user.call(1, args);
+        REQUIRE(required.ok());
+        CHECK_EQ(required.get<uint32_t>(0), type == 0 ? 0xA000u : 0x3000u);
+        auto parts = user.call(9, args);
+        REQUIRE(parts.ok());
+        for (size_t i = 0; i < 4; ++i) CHECK_EQ(parts.get<uint64_t>(i * 8), 0x1000u);
+        CHECK(user.call(2, args).ok());
+        auto stored_type = user.call(502);
+        auto stored_mode = user.call(503);
+        CHECK(stored_type.ok() && stored_mode.ok());
+        CHECK_EQ(stored_type.get<uint8_t>(0), type);
+        CHECK_EQ(stored_mode.get<uint8_t>(0), 2u);
+        CHECK(!event_signaled(user.call(7)));
+        auto connection = user.call(8);
+        CHECK(connection.ok());
+        CHECK_EQ(connection.get<uint64_t>(0), 0u);
+        auto matchmaking = user.call(504, nxsvc::Args().pad(32));
+        REQUIRE(matchmaking.ok() && matchmaking.out.size() >= 0x80);
+        CHECK(std::all_of(matchmaking.out.begin(), matchmaking.out.begin() + 0x80, [](uint8_t v) { return v == 0; }));
+        for (uint32_t cmd : {25u, 27u, 505u, 506u, 507u, 509u, 510u, 5u, 3u})
+            CHECK(user.call(cmd).ok());
+    }
+    auto shared = user.call(300);
+    REQUIRE(shared.ok() && shared.copy.size() == 1);
+    CHECK_EQ(shared.get<uint64_t>(0), 0x84000u);
+    CHECK_EQ(shared.get<uint64_t>(8), 0u);
+    auto object = kernel::handle_as<kernel::KSharedMemory>(shared.copy[0]);
+    REQUIRE(object != nullptr);
+    CHECK_EQ(object->size, 0x84000u);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(object->host);
+    REQUIRE(bytes != nullptr);
+    CHECK(std::all_of(bytes, bytes + object->size, [](uint8_t v) { return v == 0; }));
+    for (uint32_t cmd : {4u, 500u, 501u, 999u}) {
+        auto unsupported = user.call(cmd);
+        CHECK_EQ(unsupported.result, kernel::kStubService);
+        CHECK(unsupported.copy.empty() && unsupported.move.empty());
+    }
+}
+
+NXTEST(misc_empty_databases_no_devices_and_backup_settings) {
+    Environment env;
+    auto mii = nxsvc::connect("mii:u");
+    REQUIRE(mii.valid());
+    auto opened = mii.call(0, nxsvc::Args().u32(0));
+    REQUIRE(opened.ok());
+    auto database = mii.sub(opened);
+    REQUIRE(database.valid());
+    auto count = database.call(2, nxsvc::Args().u32(0));
+    CHECK(count.ok());
+    CHECK_EQ(count.get<uint32_t>(0), 0u);
+    CHECK_EQ(database.call(7, nxsvc::Args().u32(6)).result, services::res(126, 1));
+    auto defaults = database.call(7, nxsvc::Args().u32(0));
+    REQUIRE(defaults.ok() && defaults.out.size() >= 0x58);
+    CHECK(std::all_of(defaults.out.begin(), defaults.out.begin() + 0x58, [](uint8_t v) { return v == 0; }));
+    uint8_t* buffer = guest_buffer(0x60);
+    REQUIRE(buffer != nullptr);
+    for (bool nfp : {false, true}) {
+        auto manager = nxsvc::connect(nfp ? "nfp:user" : "nfc:user");
+        REQUIRE(manager.valid());
+        auto child = manager.call(0);
+        REQUIRE(child.ok());
+        auto user = manager.sub(child);
+        REQUIRE(user.valid());
+        const uint32_t state = nfp ? 19 : 402;
+        auto initial = user.call(state);
+        CHECK(initial.ok());
+        CHECK_EQ(initial.get<uint32_t>(0), 0u);
+        CHECK(user.call(nfp ? 0 : 400).ok());
+        auto initialized = user.call(state);
+        CHECK(initialized.ok());
+        CHECK_EQ(initialized.get<uint32_t>(0), nfp ? 1u : 0u);
+        std::memset(buffer, 0xEE, 0x60);
+        auto devices = user.call(nfp ? 2 : 404, nxsvc::Args().buf_b(buffer, 0x60));
+        CHECK(devices.ok());
+        CHECK_EQ(devices.get<uint32_t>(0), 0u);
+        CHECK(std::all_of(buffer, buffer + 0x60, [](uint8_t v) { return v == 0; }));
+        CHECK_EQ(user.call(nfp ? 3 : 408, nxsvc::Args().u64(0)).result, services::res(nfp ? 115 : 127, 64));
+        CHECK(!event_signaled(user.call(nfp ? 23 : 407)));
+        CHECK(user.call(nfp ? 1 : 401).ok());
+        auto finalized = user.call(state);
+        CHECK(finalized.ok());
+        CHECK_EQ(finalized.get<uint32_t>(0), 0u);
+    }
+    auto album = nxsvc::connect("caps:u");
+    REQUIRE(album.valid());
+    auto list = album.call(142, nxsvc::Args().buf_b(buffer, 0x60));
+    CHECK(list.ok());
+    CHECK_EQ(list.get<uint64_t>(0), 0u);
+    auto backup = nxsvc::connect("olsc:u");
+    REQUIRE(backup.valid());
+    const auto uid = nxsvc::Args().u64(1).u64(2);
+    CHECK_EQ(backup.call(13, uid).result, services::res(179, 101));
+    CHECK(backup.call(0).ok());
+    CHECK_EQ(backup.call(13, nxsvc::Args().u64(0).u64(0)).result, services::res(179, 100));
+    CHECK_EQ(backup.call(13, uid).get<uint8_t>(0), 2u);
+    CHECK(backup.call(14, nxsvc::Args().u64(1).u64(1).u64(2)).ok());
+    CHECK_EQ(backup.call(13, uid).get<uint8_t>(0), 1u);
+}
+
+NXTEST(network_registration_keeps_upstream_offline_friend_and_ssl_objects) {
+    Environment env;
+    services::network_reset();
+    services::register_network();
+    auto factory = nxsvc::connect("friend:u");
+    REQUIRE(factory.valid());
+    auto made = factory.call(0);
+    REQUIRE(made.ok());
+    auto friends = factory.sub(made);
+    REQUIRE(friends.valid());
+    auto list = friends.call(10100);
+    CHECK(list.ok());
+    CHECK_EQ(list.get<uint32_t>(0), 0u);
+    CHECK_EQ(friends.call(10120).get<uint8_t>(0), 1u);
+    CHECK(event_signaled(friends.call(0)));
+    auto notify = factory.call(1);
+    REQUIRE(notify.ok());
+    auto notifications = factory.sub(notify);
+    REQUIRE(notifications.valid());
+    CHECK(!event_signaled(notifications.call(0)));
+    auto ssl = nxsvc::connect("ssl:s");
+    REQUIRE(ssl.valid());
+    CHECK(ssl.call(5, nxsvc::Args().u32(1)).ok());
+    auto context = ssl.call(0, nxsvc::Args().u32(0).align(8).u64(0).with_pid());
+    REQUIRE(context.ok() && context.move.size() == 1);
+    auto session = ssl.sub(context);
+    REQUIRE(session.valid());
+    CHECK_EQ(session.call(999).result, kernel::kStubService);
+}
+
+NXTEST(pl_serves_tracked_open_font_in_all_slots) {
+    Environment env;
+    const auto ttf = read_file(std::filesystem::path(NXRT_TEST_FONT_DIR) / "DejaVuSans.ttf");
+    REQUIRE(!ttf.empty());
+    config_set("pl", "font_dir", NXRT_TEST_FONT_DIR);
+    services::register_pl();
+    services::pl_reset();
+    auto pl = nxsvc::connect("pl:u");
+    REQUIRE(pl.valid());
+    uint8_t* arrays = guest_buffer(72);
+    REQUIRE(arrays != nullptr);
+    const auto output = nxsvc::Args().u64(0x53552D6E65ull)
+        .buf_b(arrays, 24).buf_b(arrays + 24, 24).buf_b(arrays + 48, 24);
+    auto priority = pl.call(5, output);
+    REQUIRE(priority.ok());
+    CHECK_EQ(priority.get<uint8_t>(0), 1u);
+    CHECK_EQ(priority.get<uint32_t>(4), 6u);
+    auto shared = pl.call(4);
+    REQUIRE(shared.ok() && shared.copy.size() == 1);
+    auto memory = kernel::handle_as<kernel::KSharedMemory>(shared.copy[0]);
+    REQUIRE(memory != nullptr && memory->host != 0);
+    CHECK_EQ(memory->size, 0x1100000u);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(memory->host);
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK(pl.call(0, nxsvc::Args().u32(i)).ok());
+        CHECK_EQ(pl.call(1, nxsvc::Args().u32(i)).get<uint32_t>(0), 1u);
+        CHECK_EQ(pl.call(2, nxsvc::Args().u32(i)).get<uint32_t>(0), ttf.size());
+        const uint32_t offset = 8 + i * (8 + static_cast<uint32_t>(ttf.size()));
+        CHECK_EQ(pl.call(3, nxsvc::Args().u32(i)).get<uint32_t>(0), offset);
+        uint32_t type, off, size;
+        std::memcpy(&type, arrays + i * 4, 4);
+        std::memcpy(&off, arrays + 24 + i * 4, 4);
+        std::memcpy(&size, arrays + 48 + i * 4, 4);
+        CHECK_EQ(type, i);
+        CHECK_EQ(off, offset);
+        CHECK_EQ(size, ttf.size());
+        CHECK(std::equal(ttf.begin(), ttf.end(), bytes + offset));
+        CHECK_EQ(be32(bytes + offset - 8), 0x7F9A0218u);
+        CHECK_EQ(be32(bytes + offset - 4), uint32_t(ttf.size()) ^ 0x49621806u);
+    }
+    auto system = nxsvc::connect("pl:s");
+    REQUIRE(system.valid());
+    CHECK(system.call(6, output).ok());
+    auto invalid_type = pl.call(2, nxsvc::Args().u32(6));
+    CHECK(invalid_type.ok());
+    CHECK_EQ(invalid_type.get<uint32_t>(0), 0u);
+    CHECK_EQ(pl.call(99).result, kernel::kStubService);
+}
+
+NXTEST(pl_missing_open_font_does_not_load_console_dump) {
+    Environment env;
+    Directory dir;
+    REQUIRE(!dir.path.empty());
+    // Synthetic BFTTF magic/payload, not a console font. An accidental re-enabled dump path would populate slot 0.
+    const std::array<uint32_t, 4> fixture = {0x18029A7Fu ^ 0x06186249u, 8u ^ 0x06186249u, 0x01020304u, 0x05060708u};
+    {
+        std::ofstream out(dir.path / "FontStandard.bfttf", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(fixture.data()), sizeof fixture);
+        REQUIRE(out.good());
+    }
+    config_set("pl", "font_dir", dir.path.string().c_str());
+    services::pl_reset();
+    services::register_pl();
+    auto pl = nxsvc::connect("pl:u");
+    REQUIRE(pl.valid());
+    for (uint32_t i = 0; i < 6; ++i) {
+        auto size = pl.call(2, nxsvc::Args().u32(i));
+        CHECK(size.ok());
+        CHECK_EQ(size.get<uint32_t>(0), 0u);
+        CHECK_EQ(pl.call(3, nxsvc::Args().u32(i)).get<uint32_t>(0), 8u * (i + 1));
+        CHECK_EQ(pl.call(1, nxsvc::Args().u32(i)).get<uint32_t>(0), 1u);
+    }
+}
+
+NXTEST(album_saves_decodable_rgb_png_and_returns_upstream_entry) {
+    Environment env;
+    Directory dir;
+    REQUIRE(!dir.path.empty());
+    config_set("album", "dir", dir.path.string().c_str());
+    auto album = nxsvc::connect("caps:su");
+    REQUIRE(album.valid());
+    constexpr uint32_t width = 1280, height = 720;
+    uint8_t* image = guest_buffer(width * height * 4);
+    uint8_t* application = guest_buffer(0x404);
+    REQUIRE(image && application);
+    for (size_t i = 0; i < size_t(width) * height; ++i) {
+        image[i * 4] = uint8_t(i);
+        image[i * 4 + 1] = uint8_t(i >> 8);
+        image[i * 4 + 2] = 0xA7;
+        image[i * 4 + 3] = 0; // alpha is deliberately ignored, not premultiplied
+    }
+    const auto args = nxsvc::Args().u32(0).pad(0x3C).u32(0).align(8).u64(0)
+        .buf_a(application, 0x404).buf_a(image, width * height * 4);
+    auto saved = album.call(205, args);
+    REQUIRE(saved.ok() && saved.out.size() >= 0x20);
+    CHECK_EQ(saved.get<uint8_t>(0x18), 1u);
+    CHECK_EQ(saved.get<uint8_t>(0x19), 0u);
+    CHECK_EQ(saved.get<uint8_t>(0x1F), 1u);
+    std::vector<std::filesystem::path> photos;
+    for (const auto& entry : std::filesystem::directory_iterator(dir.path))
+        if (entry.path().extension() == ".png") photos.push_back(entry.path());
+    REQUIRE(photos.size() == 1);
+    const auto png = read_file(photos[0]);
+    REQUIRE(png.size() > 8);
+    CHECK_EQ(saved.get<uint64_t>(0), png.size());
+    const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
+    CHECK(std::equal(std::begin(signature), std::end(signature), png.begin()));
+    std::vector<uint8_t> compressed;
+    bool header = false, end = false;
+    size_t cursor = 8;
+    while (cursor + 12 <= png.size()) {
+        const uint32_t size = be32(png.data() + cursor);
+        REQUIRE(size <= png.size() - cursor - 12);
+        const uint8_t* type = png.data() + cursor + 4;
+        const uint8_t* data = type + 4;
+        CHECK_EQ(be32(data + size), crc32(0, type, 4 + size));
+        if (std::memcmp(type, "IHDR", 4) == 0) {
+            REQUIRE(size == 13);
+            header = true;
+            CHECK_EQ(be32(data), width);
+            CHECK_EQ(be32(data + 4), height);
+            const uint8_t format[] = {8, 2, 0, 0, 0};
+            CHECK(std::equal(std::begin(format), std::end(format), data + 8));
+        } else if (std::memcmp(type, "IDAT", 4) == 0) {
+            compressed.insert(compressed.end(), data, data + size);
+        } else if (std::memcmp(type, "IEND", 4) == 0) {
+            CHECK_EQ(size, 0u);
+            end = true;
+        }
+        cursor += size + 12;
+    }
+    REQUIRE(header && end && cursor == png.size() && !compressed.empty());
+    std::vector<uint8_t> decoded((width * 3 + 1) * height);
+    uLongf decoded_size = decoded.size();
+    REQUIRE(uncompress(decoded.data(), &decoded_size, compressed.data(), compressed.size()) == Z_OK);
+    CHECK_EQ(decoded_size, decoded.size());
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* row = decoded.data() + y * (width * 3 + 1);
+        CHECK_EQ(row[0], 0u);
+        for (uint32_t x = 0; x < width; ++x)
+            if (std::memcmp(row + 1 + x * 3, image + (size_t(y) * width + x) * 4, 3) != 0) {
+                CHECK_MSG(false, "PNG pixels differ from submitted RGBA image with alpha dropped");
+                return;
+            }
+    }
+    // Upstream policy: an undersized screenshot is logged and returns a zero entry, not a saved photo.
+    auto short_image = album.call(205, nxsvc::Args().u32(0).pad(0x4C).buf_a(image, 4));
+    CHECK(short_image.ok());
+    CHECK_EQ(short_image.get<uint64_t>(0), 0u);
+    CHECK_EQ(short_image.get<uint8_t>(0x1F), 0u);
+}
+
+NXTEST(keyboard_broker_returns_only_matching_answers_and_cancellation) {
+    namespace keyboard = services::swkbdui;
+    config_clear();
+    CHECK(!keyboard::prompt_enabled());
+    keyboard::Request request;
+    request.header = "Your name?";
+    request.initial = "Jo";
+    request.max_len = 10;
+    for (bool accept : {true, false}) {
+        std::string text = "unchanged";
+        std::promise<bool> answered;
+        auto result = answered.get_future();
+        std::thread worker([&] { answered.set_value(keyboard::ask(request, &text)); });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        uint64_t id = 0;
+        while (!(id = keyboard::pending(nullptr)) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // CTest's timeout catches an unexpected broker deadlock; never detach a test thread with borrowed state.
+        CHECK(id != 0);
+        keyboard::Request seen;
+        CHECK_EQ(keyboard::pending(&seen), id);
+        CHECK_EQ(seen.header, request.header);
+        CHECK_EQ(seen.initial, request.initial);
+        CHECK_EQ(seen.max_len, request.max_len);
+        keyboard::answer(id + 1, true, "wrong");
+        CHECK(result.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout);
+        CHECK_EQ(keyboard::pending(nullptr), id);
+        keyboard::answer(id, accept, "New name");
+        worker.join();
+        CHECK_EQ(result.get(), accept);
+        CHECK_EQ(text, accept ? "New name" : "unchanged");
+        CHECK_EQ(keyboard::pending(nullptr), 0u);
+    }
+}

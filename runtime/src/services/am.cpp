@@ -1063,7 +1063,6 @@ void swkbd_answer(AppletState& a, bool ok) {
 
 // Asks the on-screen keyboard on its own thread; the answer arrives with mu() taken there.
 void swkbd_prompt_async(const std::shared_ptr<AppletState>& ap) {
-#ifdef _WIN32
     swkbdui::Request r = ap->req;
     std::thread([ap, r] {
         std::string t;
@@ -1077,10 +1076,6 @@ void swkbd_prompt_async(const std::shared_ptr<AppletState>& ap) {
         }
         swkbd_answer(*ap, ok);
     }).detach();
-#else
-    (void)ap;
-    NXLOG_E("am", "software keyboard prompts are not implemented by the POSIX backend");
-#endif
 }
 
 // Start of the normal keyboard: in data 0 is CommonArguments, 1 the keyboard config, 2 the work buffer (initial text, dictionary).
