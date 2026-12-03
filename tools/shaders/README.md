@@ -32,6 +32,14 @@ pwsh -File tools\shaders\smo\build.ps1                              # clang-cl +
 Needs .NET SDK 10, the Vulkan SDK (`spirv-val`, `glslang`; the oracle defaults to `C:\VulkanSDK\1.4.363.0\Bin`) and the
 project venv (`tools\.venv`) for the scripts.
 
+When serializing Linux builds with `flock`, disable build servers for that
+invocation (`DOTNET_CLI_USE_MSBUILD_SERVER=0`, `MSBUILDDISABLENODEREUSE=1`) and
+pass `-nodeReuse:false -p:UseSharedCompilation=false` to `dotnet build`.
+Run the same SDK's `dotnet build-server shutdown` before releasing the lock.
+Otherwise idle MSBuild/compiler servers can inherit the lock descriptor and
+keep every other worker blocked after the visible build has finished.
+Use process-scoped settings, not shared developer configuration.
+
 ## Use
 
 Input is a folder of extracted blocks in Wonder's layout: `manifest.tsv` (columns `id stage code_off code_size ctrl_off
