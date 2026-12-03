@@ -310,7 +310,10 @@ uint32_t Service::handle(Request& req, Response& rsp) {
     // summary has the counts. POSIX never accepts the zero-result probe.
     static const uint32_t answer = detail::unimplemented_result();
     if (detail::note_unhandled(*this, req.cmd) == 1)
-        NXLOG_W("ipc", "%s cmd %u not implemented (in %zu bytes) -> 0x%x", name_.c_str(), req.cmd, req.in_size, answer);
+        NXLOG_W("ipc", "%s cmd %u not implemented (in %zu bytes) -> 0x%x [has_pid=%u copy=%zu move=%zu A=%zu B=%zu W=%zu X=%zu C=%zu interfaces=%zu]",
+                name_.c_str(), req.cmd, req.in_size, answer, req.has_pid ? 1u : 0u,
+                req.in_copy.size(), req.in_move.size(), req.a.size(), req.b.size(), req.w.size(), req.x.size(),
+                req.c.size(), req.in_services.size());
     return answer;
 }
 

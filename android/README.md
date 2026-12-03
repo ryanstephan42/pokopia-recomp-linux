@@ -568,8 +568,10 @@ registered. This is local initialization discovery, not working networking.
 `register_bcat_service()` selectively exposes only the `bcat:u` root for
 the existing CMIF domain/session controls. Real `KSession`/`DomainState`
 ownership keeps it alive across the SDK's session pool and releases it on
-the last close. The bounded SDK initializer trace predicts acquisition,
-domain conversion and pooling only; no BCAT command has been observed.
+the last close. Actual native-bridge startup passes root acquisition, then
+reaches creator command 0 with eight raw input bytes. It is refused with
+`kStubService`; the private first-unsupported harness stops before any guest
+termination Result or Break. PID/buffer descriptor shape was not captured.
 Every BCAT method, including creator0/1/2, remains `kStubService`. This does
 not select upstream's virtual empty-cache/completed-sync policy, create
 content objects/files, or enable background delivery, downloads or networking.
