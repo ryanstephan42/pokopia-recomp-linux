@@ -26,6 +26,7 @@ constexpr const char* close_display = "_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE";
 constexpr const char* finalize = "_ZN2nn2vi8FinalizeEv";
 constexpr const char* vsync = "_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE";
 constexpr const char* vrr = "_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb";
+constexpr const char* individual_displays = "_ZN2nn10streamplay24CreateIndividualDisplaysEi";
 uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0) {
     Ctx context{};
     context.x[0] = a;
@@ -67,16 +68,22 @@ NXTEST(controller_true_cannot_fabricate_backend_readiness_or_guest_writes) {
     REQUIRE(nxrt::mem::copy_to_guest(output, &sentinel, sizeof sentinel));
     std::string error;
     CHECK(!nxrt::android_gfx::install_host_vi_adapter({}, error));
-    REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
+    REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[] { return true; },
+        [](int32_t count) { return count == 2; }}, error));
     CHECK(!nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
     CHECK(call_traps(initialize));
     CHECK(call_traps(vrr, 0, 1));
+    CHECK(call_traps(individual_displays, 2));  // Idle policy alone cannot fabricate a backend.
+    CHECK(call_traps(individual_displays, 3));
     CHECK(call(open_display, output) == 0x272);
     uint64_t unchanged = 0;
     REQUIRE(nxrt::mem::copy_from_guest(output, &unchanged, sizeof unchanged));
     CHECK(unchanged == sentinel);
     nxrt::android_gfx::revoke_host_vi_adapter();
     CHECK(call_traps(initialize));
+    CHECK(call_traps(individual_displays, 2));
+    REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[] { return true; }}, error));
+    CHECK(call_traps(individual_displays, 2));  // An old thunk cannot retain the previous policy.
 }
 
 NXTEST(upstream_display_clock_has_real_shared_waitable_handles_and_reset_isolation) {
@@ -120,8 +127,10 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     const auto output = nxrt::mem::alloc_kernel(4096);
     REQUIRE(output);
     bool controller_ready = false;
+    bool idle_policy = true;
     std::string error;
-    REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[&] { return controller_ready; }}, error));
+    REQUIRE(nxrt::android_gfx::install_host_vi_adapter({[&] { return controller_ready; },
+        [&](int32_t count) { return idle_policy && count == 2; }}, error));
     REQUIRE(nxrt::android_gfx::attach_test_surface(32, 16, &error));
     nvnapp::App app;
     nvnapp::App::Opts options;
@@ -131,9 +140,23 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     REQUIRE(app.init(options));
     REQUIRE(app.dev->properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU);
     CHECK(nxrt::nvn::backend_can_present());
+    CHECK(call_traps(individual_displays, 2));
     CHECK(call(open_display, output) == 0x272);
     controller_ready = true;
+    CHECK(call_traps(individual_displays, 2));
     REQUIRE(call(initialize) == 0);
+    idle_policy = false;
+    CHECK(call_traps(individual_displays, 2));
+    idle_policy = true;
+    CHECK(call_traps(individual_displays, 3));
+    CHECK(call_traps(individual_displays, UINT32_MAX));
+    const auto declarations = nxrt::nvn::backend_stats();
+    CHECK(call(individual_displays, 2) == 2);  // Void-style declaration preserves x0, not a synthetic Result.
+    CHECK(call(individual_displays, 2) == 2);
+    const auto after_declarations = nxrt::nvn::backend_stats();
+    CHECK(after_declarations.draws == declarations.draws);
+    CHECK(after_declarations.dispatches == declarations.dispatches);
+    CHECK(after_declarations.unsupported_ops == declarations.unsupported_ops);
     CHECK(call(open_display, 1) == 0x272);
     uint64_t host_canary = 0x1234567890abcdef;
     CHECK(call(open_display, reinterpret_cast<uint64_t>(&host_canary)) == 0x272);
@@ -168,14 +191,17 @@ NXTEST(real_retained_backend_checked_outputs_and_lifecycle_revocation) {
     CHECK(call(close_display, display) == 0x272);
     CHECK(call(vsync, output + 32, display) == 0x272);  // Unknown SDK layout remains closed.
     controller_ready = false;
+    CHECK(call_traps(individual_displays, 2));
     CHECK(call(native_window, output + 16, layer) == 0x272);
     controller_ready = true;
     CHECK(call(destroy_layer, layer) == 0);
     CHECK(call(native_window, output + 16, layer) == 0x272);
     CHECK(call(close_display, display) == 0);
     CHECK(call(finalize) == 0);
+    CHECK(call_traps(individual_displays, 2));
     CHECK(app.validation().errors == 0 && app.validation().warnings == 0);
     nxrt::android_gfx::revoke_host_vi_adapter();
+    CHECK(call_traps(individual_displays, 2));
     CHECK(call(open_display, output) == 0x272);
     app.shutdown();
     REQUIRE(nxrt::android_gfx::detach_window(&error));

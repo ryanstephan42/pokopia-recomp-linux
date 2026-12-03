@@ -127,6 +127,22 @@ void display_vsync(Ctx* c) {
     NXLOG_E("android.vi", "GetDisplayVsyncEvent refused: SDK SystemEvent layout/attachment not verified");
     c->x[0] = failed;
 }
+
+void individual_displays(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const int32_t count = static_cast<int32_t>(static_cast<uint32_t>(c->x[0]));
+    const bool idle = s.installed && s.options.idle_individual_displays_allowed &&
+        s.options.idle_individual_displays_allowed(count);
+    if (!idle || !s.initialized || !ready(s)) {
+        NXLOG_E("android.vi", "CreateIndividualDisplays refused: idle_policy=%u initialized=%u count=%d",
+                idle ? 1u : 0u, s.initialized ? 1u : 0u, count);
+        trap("nn::streamplay::CreateIndividualDisplays requires explicit idle policy and live host VI", c->fn);
+    }
+    // Upstream replaces the outer call; never enter console VI/resource-manager initialization.
+    NXLOG_I("android.vi", "CreateIndividualDisplays(%d): idle host-NVN declaration only; no console driver, guest displays or streaming",
+            count);
+}
 }
 
 bool install_host_vi_adapter(HostViOptions options, std::string& error) {
@@ -156,6 +172,11 @@ bool install_host_vi_adapter(HostViOptions options, std::string& error) {
     for (const auto& hook : hooks) {
         hle_register(hook.name, hook.function);
         module_override_symbol(hook.name);
+    }
+    if (s.options.idle_individual_displays_allowed) {
+        constexpr const char* name = "_ZN2nn10streamplay24CreateIndividualDisplaysEi";
+        hle_register(name, individual_displays);
+        module_override_symbol(name);
     }
     NXLOG_I("android.vi", "explicit upstream host-NVN VI adapter installed; no guest gsv/nvdrv emulation");
     return true;

@@ -169,6 +169,27 @@ Quiesce guest callers and call `revoke_host_vi_adapter()` before tearing down
 Device/memory or destroying the callback's owner. Retained HLE thunks then
 refuse calls without retaining that owner.
 
+For the upstream no-guest GameShare compatibility route, the embedding may
+add `HostViOptions::idle_individual_displays_allowed(int32_t count)`. It must
+be a bounded thread-safe query of the explicitly selected idle policy and its
+accepted count, not a streaming producer or inference that capacity means
+connected guests. Like `controller_ready`, it must not reenter this adapter.
+Only supplying this callback installs the outer
+`nn::streamplay::CreateIndividualDisplays(int)` replacement. A call requires
+that policy to accept the count, initialized host VI, current retained
+controller readiness and real `backend_can_present()`. It records/logs only
+an idle host-NVN declaration, creating no console resource manager, driver
+object, guest display, stream or media/input producer. Unsupported calls trap;
+no ignored Result is used to enforce the gate.
+
+This reuses the upstream **outer** replacement instead of bypassing
+`nv::InitCheck` and continuing into console `vi2` initialization. Generic
+`nv::InitCheck` is not overridden, no dummy driver pointer is written and no
+streamplay guest-window alias is installed. Other streaming controls remain
+the embedding/service policy's responsibility and are not enabled here.
+Quiesced revocation removes both readiness callbacks; retained thunks refuse,
+including after a subsequent install without the optional idle policy.
+
 `GetDisplayVsyncEvent` deliberately refuses SDK event attachment until its
 actual SDK layout and attachment ABI are verified; the adapter never guesses
 that layout or offers a configuration bypass. The shared upstream managed
