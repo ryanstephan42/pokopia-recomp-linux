@@ -1586,7 +1586,7 @@ NXTEST(account_client_initialization_does_not_enable_inherited_account_stubs) {
     CHECK_EQ(send_msg(wire, other, cmif(150)), 0u);
     CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
     const size_t handles = nxrt::kernel::handle_count();
-    for (const uint32_t command : {0u, 5u, 50u, 101u, 110u, 111u, 130u, 131u, 170u}) {
+    for (const uint32_t command : {0u, 50u, 110u, 111u, 130u, 131u, 170u}) {
         CHECK_EQ(send_msg(wire, account, cmif(command, pack(uint64_t{1}, uint64_t{2}))), 0u);
         const auto reply = reply_of(wire);
         CHECK_EQ(result_of(reply), kStub);
@@ -1614,6 +1614,79 @@ NXTEST(account_client_initialization_does_not_enable_inherited_account_stubs) {
         CHECK_EQ(at32(reply.msg.raw, 16), locked ? 1u : 0u);
         CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
     }
+}
+
+NXTEST(account_local_context_and_profile_never_authenticate_a_network_account) {
+    fresh();
+    nxrt::services::register_account_service(false);
+    const auto account = get_service(connect("sm:"), "acc:u0");
+    const auto& user = nxrt::services::profile();
+    const auto uid = pack(user.user_uid_hi, user.user_uid_lo);
+    Buf wire;
+    const auto call = [&](uint32_t handle, uint32_t command, const std::vector<uint8_t>& args = {}) {
+        CHECK_EQ(send_msg(wire, handle, cmif(command, args)), 0u);
+        return reply_of(wire);
+    };
+    for (const auto command : {5u, 101u})
+        CHECK_EQ(result_of(call(account, command, uid)), nxrt::kernel::kInvalidState);
+    auto initialize = cmif(160, pack(uint64_t{0}));
+    initialize.has_pid = true;
+    CHECK_EQ(send_msg(wire, account, initialize), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), 0u);
+    const auto handles = nxrt::kernel::handle_count();
+    for (const auto command : {5u, 101u}) {
+        CHECK_EQ(result_of(call(account, command)), nxrt::kernel::kInvalidSize);
+        CHECK_EQ(result_of(call(account, command, pack(uint64_t{0}, uint64_t{0}))), nxrt::services::res(124, 20));
+        CHECK_EQ(result_of(call(account, command, pack(user.user_uid_hi, user.user_uid_lo ^ 1))), nxrt::services::res(124, 100));
+        CHECK_EQ(nxrt::kernel::handle_count(), handles);
+    }
+    const auto manager = call(account, 101, uid);
+    REQUIRE(result_of(manager) == 0 && manager.msg.move.size() == 1);
+    CHECK_EQ(result_of(call(manager.msg.move[0], 0)), 0u);
+    const auto offline_id = call(manager.msg.move[0], 1);
+    REQUIRE(result_of(offline_id) == 0 && offline_id.msg.raw.size() >= 24);
+    CHECK_EQ(at32(offline_id.msg.raw, 16), static_cast<uint32_t>(user.user_uid_hi ^ user.user_uid_lo));
+    CHECK_EQ(at32(offline_id.msg.raw, 20), static_cast<uint32_t>((user.user_uid_hi ^ user.user_uid_lo) >> 32));
+    for (const auto command : {3u, 4u})
+        CHECK_EQ(result_of(call(manager.msg.move[0], command)), nxrt::services::res(124, 200));
+    const auto token_context = call(manager.msg.move[0], 2);
+    REQUIRE(result_of(token_context) == 0 && token_context.msg.move.size() == 1);
+    const auto completed = call(token_context.msg.move[0], 0);
+    REQUIRE(result_of(completed) == 0 && completed.msg.copy.size() == 1);
+    const auto event = nxrt::kernel::handle_as<nxrt::kernel::KEvent>(completed.msg.copy[0]);
+    CHECK(event && event->signaled());
+    CHECK_EQ(result_of(call(token_context.msg.move[0], 3)), nxrt::services::res(110, 300));
+    nxrt::kernel::handle_close(completed.msg.copy[0]);
+    nxrt::kernel::handle_close(token_context.msg.move[0]);
+    CHECK_EQ(result_of(call(manager.msg.move[0], 999)), kStub);
+    const auto profile = call(account, 5, uid);
+    REQUIRE(result_of(profile) == 0 && profile.msg.move.size() == 1);
+    const auto base = call(profile.msg.move[0], 1);
+    REQUIRE(result_of(base) == 0 && base.msg.raw.size() >= 16 + 0x38);
+    CHECK(std::memcmp(base.msg.raw.data() + 16, uid.data(), uid.size()) == 0);
+    CHECK(std::memcmp(base.msg.raw.data() + 16 + 0x18, user.user_nickname.data(),
+                      std::min<size_t>(32, user.user_nickname.size())) == 0);
+    CHECK_EQ(result_of(call(profile.msg.move[0], 0)), nxrt::kernel::kInvalidSize);
+    GuestPage page;
+    REQUIRE(page.addr != 0 && page.addr < kAddr39);
+    auto* output = reinterpret_cast<uint8_t*>(page.addr);
+    std::fill_n(output, 0x80, 0x5a);
+    auto get = cmif(0);
+    get.recv.push_back({1, 0x80, 0});
+    CHECK_EQ(send_msg(wire, profile.msg.move[0], get), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidAddress);
+    get.recv[0].addr = page.addr;
+    CHECK_EQ(send_msg(wire, profile.msg.move[0], get), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), 0u);
+    CHECK(std::all_of(output, output + 0x80, [](auto byte) { return byte == 0; }));
+    for (const auto command : {10u, 11u}) {
+        const auto image = call(profile.msg.move[0], command);
+        CHECK_EQ(result_of(image), 0u);
+        CHECK_EQ(at32(image.msg.raw, 16), 0u);
+    }
+    nxrt::kernel::handle_close(profile.msg.move[0]);
+    nxrt::kernel::handle_close(manager.msg.move[0]);
+    CHECK_EQ(nxrt::kernel::handle_count(), handles);
 }
 
 NXTEST(account_client_rejects_truncated_pid_placeholder_without_initializing) {

@@ -39,6 +39,20 @@ remain refused, and no content opening, purchase, ownership or save support is
 enabled. Windows retains its existing behavior. An embedding must make and
 document the explicit choice rather than infer it from missing host features.
 
+The initialized POSIX account client can retain the existing configured virtual
+launch user through command101 and read its profile through command5/GetBase1.
+Only that UID is admitted; absent/unknown users and uninitialized clients fail.
+It reuses the deliberate upstream offline model: UID/nickname and fixed profile
+timestamp are virtual port metadata, not imported Nintendo identity. Manager
+availability is local; its account ID is the upstream UID-XOR offline identifier,
+not an authenticated Nintendo ID. Token loads report
+`NetworkServiceAccountRegistrationRequired`; token/license async contexts are
+really complete with an offline failure, and no online license is returned.
+Profile images are empty; Get's virtual UserData output uses checked owned-page
+copies. User lists, account writes and saves remain refused. See upstream
+`runtime/docs/IPC_ANSWERS.md` and `runtime/src/services/acc.cpp`; these are selected
+documented answers, not blanket unknown-command success.
+
 POSIX service shared memory uses owned memfd backing with coherent, independently
 unmapped guest views (`MapSharedMemory`/`UnmapSharedMemory`), a stable server
 primary, and actual host page protections. Clock views are read-only; invalid

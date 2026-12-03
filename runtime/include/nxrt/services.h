@@ -42,6 +42,7 @@ void register_csrng_service();
 #ifndef _WIN32
 // Explicit account-switch policy: application metadata or an embedding's documented port/user setting.
 // Unconfigured remains unknown/refused; registration does not discover accounts or saves.
+// The configured virtual launch UID/profile uses upstream's offline model, never real Nintendo identity or authentication.
 void register_account_service(std::optional<bool> user_account_switch_locked = std::nullopt);
 // Requested performance metadata shared with AM; no PSM/battery or host clock control.
 void register_power_service();
