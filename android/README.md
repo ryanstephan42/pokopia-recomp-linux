@@ -571,10 +571,15 @@ an 8-byte opaque placeholder, with no buffers, handles or input interfaces.
 Neither wire PID nor placeholder is treated as authenticated host identity.
 Real `KSession`/`DomainState` ownership retains root/child interfaces across
 domain/session clones and releases them on the last close.
-The prior root-only real run observed acquisition and creator0/raw8 refusal;
-the SendPid/no-descriptor layout comes from bounded proxy source inspection,
-not that run's default warning log. Creator1/2 and every child method remain
-`kStubService`. No upstream virtual empty-cache/completed-sync policy,
+The retained-obs2 native-bridge run passes creator0: eight raw input bytes,
+success, no raw output and one returned object. Acceptance establishes the
+checked PID/no-buffer/no-handle shape, not the PID or placeholder values;
+the source-predicted zero is not authenticated host identity. No BCAT child
+method is reached. Startup next refuses `stpl:u` acquisition and the SDK
+aborts with retained/raw Result1; earlier SSL/NIFM refusals remain nonfatal.
+The prior root-only run instead stopped on the creator0 refusal before any
+guest Break. Creator1/2 and every child method remain `kStubService`.
+No upstream virtual empty-cache/completed-sync policy,
 content files, background delivery, downloads or networking are enabled.
 Other BCAT aliases, SSL/NIFM/DNS and broad network registration are untouched.
 
