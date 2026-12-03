@@ -571,6 +571,8 @@ state, input-storage copies and real completion events are reused. Error data
 is logged and returns success; the other five end with `LibraryAppletCanceled`
 (128-22), without output or host UI. Neither path changes host focus or lifecycle.
 Storage reads/writes and transfer snapshots use checked owned-page copies.
+Creation requires both input words; truncated requests fail without an object.
+Accessor event-handle allocation failures return `kOutOfHandles`, not handle 0.
 Unknown, keyboard, player-selection and controller applets, and other modes,
 remain refused with the SDK's graceful launch-failure result 128-712, without
 an accessor. Configured keyboard text alone does not lift that gate. This is

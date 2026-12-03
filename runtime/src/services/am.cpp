@@ -1296,7 +1296,14 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
             return ignored(name, zero_bytes);
         };
         s.add_cmd(0, "GetAppletStateChangedEvent", [a](Request&, Response& rsp) -> uint32_t {
-            rsp.out_copy.push_back(a->state_event.new_handle());
+            const auto handle = a->state_event.new_handle();
+#ifndef _WIN32
+            if (!handle) {
+                NXLOG_W("am", "GetAppletStateChangedEvent: event handle allocation failed");
+                return kernel::kOutOfHandles;
+            }
+#endif
+            rsp.out_copy.push_back(handle);
             return 0;
         });
         s.add_cmd(1, "IsCompleted", [a](Request&, Response& rsp) -> uint32_t {
@@ -1367,11 +1374,25 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
             return pop_storage(a->interactive_out, a->interactive_out_event, rsp);
         });
         s.add_cmd(105, "GetPopOutDataEvent", [a](Request&, Response& rsp) -> uint32_t {
-            rsp.out_copy.push_back(a->out_event.new_handle());
+            const auto handle = a->out_event.new_handle();
+#ifndef _WIN32
+            if (!handle) {
+                NXLOG_W("am", "GetPopOutDataEvent: event handle allocation failed");
+                return kernel::kOutOfHandles;
+            }
+#endif
+            rsp.out_copy.push_back(handle);
             return 0;
         });
         s.add_cmd(106, "GetPopInteractiveOutDataEvent", [a](Request&, Response& rsp) -> uint32_t {
-            rsp.out_copy.push_back(a->interactive_out_event.new_handle());
+            const auto handle = a->interactive_out_event.new_handle();
+#ifndef _WIN32
+            if (!handle) {
+                NXLOG_W("am", "GetPopInteractiveOutDataEvent: event handle allocation failed");
+                return kernel::kOutOfHandles;
+            }
+#endif
+            rsp.out_copy.push_back(handle);
             return 0;
         });
         s.add_cmd(110, "NeedsToExitProcess", applet_ignored("NeedsToExitProcess", 1));
@@ -1389,6 +1410,12 @@ ServicePtr make_library_applet_accessor(uint32_t full_id, uint32_t mode) {
 // CreateLibraryApplet(u32 applet id, u32 library applet mode) and CreateLibraryAppletEx (the same two words first). The inline
 // keyboard (a partial-foreground mode) is refused: it talks a different protocol the game would wait on forever.
 uint32_t create_library_applet(const char* cmd, Request& req, Response& rsp) {
+#ifndef _WIN32
+    if (req.in_size < 2 * sizeof(uint32_t)) {
+        NXLOG_W("am", "%s: applet ID and mode require 8 input bytes, received %zu", cmd, req.in_size);
+        return kernel::kInvalidSize;
+    }
+#endif
     const uint32_t id = req.arg<uint32_t>(0);
     const uint32_t mode = req.arg<uint32_t>(4);
 #ifndef _WIN32

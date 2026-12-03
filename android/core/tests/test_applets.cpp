@@ -171,6 +171,27 @@ NXTEST(exit_paths_complete_but_unsupported_applets_never_publish_objects) {
     }
 }
 
+NXTEST(truncated_creation_does_not_publish_an_applet) {
+    Environment env;
+    auto make = creator();
+    REQUIRE(make.valid());
+    // Domain CMIF carries the exact argument length, excluding HIPC alignment padding.
+    REQUIRE(make.to_domain() == 1u);
+    auto session = kernel::handle_as<ipc::KSession>(make.handle());
+    REQUIRE(session && session->dom);
+    for (uint32_t command : {0u, 3u}) {
+        const auto handles = kernel::handle_count(), objects = session->dom->objects.size();
+        const auto truncated = make.call(command, nxsvc::Args().u32(0x100000E));
+        CHECK_EQ(truncated.result, kernel::kInvalidSize);
+        CHECK(truncated.copy.empty() && truncated.move.empty() && truncated.objects.empty());
+        CHECK_EQ(kernel::handle_count(), handles);
+        CHECK_EQ(session->dom->objects.size(), objects);
+        const auto valid = make.call(command, nxsvc::Args().u32(0x100000E).u32(0));
+        CHECK(valid.ok() && valid.objects.size() == 1);
+        CHECK_EQ(session->dom->objects.size(), objects + 1);
+    }
+}
+
 NXTEST(storage_uses_checked_copies_and_preserves_bytes_on_failed_access) {
     Environment env;
     auto make = creator();
