@@ -396,9 +396,9 @@ std::shared_ptr<ipc::Service> make_bsd() {
 }
 
 #ifndef _WIN32
-// POSIX bsd:s: client initialization only. Predicted SDK path (source trace, not yet observed): a monitor session and a domain
-// client session; the client sends Cmd36 (send-PID, u32 config word, pad, u64 0) and reads 4 bytes, then the monitor sends
-// StartMonitoring (send-PID, u64 0). The answers are upstream's (u32 0, accepted); the bookkeeping is local: one registered client
+// POSIX bsd:s: client initialization only. Actual native-bridge SDK startup sends Cmd36 (send-PID, 16 input bytes, 4 output bytes)
+// and StartMonitoring (send-PID, 12 input bytes including wire padding, no output). Source-derived logical bodies are
+// {u32 config word, pad, u64 0} and {u64 0}. The answers are upstream's (u32 0, accepted); local bookkeeping allows one client
 // per process, released when its last session or domain reference closes. No socket, resolver or host network exists behind it,
 // so every other command, including legacy RegisterClient 0 and its transfer memory, stays unregistered (kStubService).
 struct BsdInit {
@@ -416,6 +416,9 @@ uint32_t bsd_init_request(const ipc::Request& req, size_t body, const char* what
         NXLOG_W("net", "bsd:s %s takes no handles", what);
         return kernel::kInvalidCombination;
     }
+    NXLOG_I("net", "bsd:s cmd %u request: PID=%u input=%zu A=%zu B=%zu W=%zu X=%zu C=%zu copy=%zu move=%zu",
+            req.cmd, req.has_pid ? 1u : 0u, req.in_size, req.a.size(), req.b.size(), req.w.size(), req.x.size(),
+            req.c.size(), req.in_copy.size(), req.in_move.size());
     return 0;
 }
 

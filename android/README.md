@@ -555,8 +555,12 @@ initialization: Cmd36 (send-PID, u32 config word, u64 0) returns upstream's
 `u32 0`, and StartMonitoring (send-PID, u64 0) is accepted. Both reject
 missing PID, short bodies and handles. One client per process may register.
 StartMonitoring requires that registration, which is released when the
-client's last session or domain reference closes. These shapes come from a
-source-predicted SDK trace plus Switchbrew and are not yet observed. No socket,
+client's last session or domain reference closes. Actual native-bridge startup
+acquired two `bsd:s` sessions and passed commands 36/1 with PID descriptors,
+16/12 raw input bytes (the latter includes wire padding), no buffers/handles,
+and 4/0 output bytes. The command-36 config word was `0x1000a`, retained
+uninterpreted. No legacy RegisterClient 0/33 or socket command was reached.
+Later cleanup released the registration. No socket,
 resolver, DNS or host network is behind them. RegisterClient 0/33 and every
 other BSD command remain kStubService, and no other network service is
 registered. This is local initialization discovery, not working networking.
