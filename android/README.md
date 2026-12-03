@@ -591,11 +591,20 @@ copy handle. This is not a ready media buffer or hardware input. Child1 reuses
 the upstream page-sized compatibility reservation, including its guest cap3,
 ignored mode and type/zero-guest behavior; it is not measured streaming memory.
 Requests check logical minimum sizes and reject PID/buffer/handle/interface
-descriptors. Allocation/publication failures are explicit. Source inspection
-predicts factory0 -> child300 -> child1; the actual run so far stopped at
-acquisition. Initialization, connection events/state, work-buffer setters,
+descriptors. Allocation/publication failures are explicit. Retained-obs2
+native-bridge startup passes factory0 -> child300 -> child1 twice, with
+12/8/16 raw input bytes including wire padding, one child/copy handle as
+appropriate and virtual reservations16384/4096. The SDK maps the returned
+`0x84000` memory read-only. No other stpl method reaches dispatch before the
+private driver's explicit `nv::InitCheck` refusal from
+`streamplay::CreateIndividualDisplays`; no guest Result/Break is observed.
+Initialization, connection events/state, work-buffer setters,
 streaming and every other child method remain refused. No input producer,
 controller/audio work, capture, codec, network or other service is activated.
+One same-run foreground-owned emulator screenshot after the existing
+pipeline summary shows wrapper UI and black content, not visible game
+imagery or successful-WSI proof. It remains private; no extra run or GPU
+readback was used.
 
 Shared fonts use the exact tracked `runtime/assets/fonts/DejaVuSans.ttf` in
 every slot. Package it with `LICENSE-DejaVu.txt`, extract both app-privately,
