@@ -1517,6 +1517,68 @@ NXTEST(real_addon_inventory_is_empty_and_mounts_are_not_faked) {
     CHECK(nxrt::ipc::stub_names_requested().empty());
 }
 
+#ifndef _WIN32
+NXTEST(account_client_initialization_does_not_enable_inherited_account_stubs) {
+    fresh();
+    nxrt::services::register_account_service();
+    CHECK(!nxrt::ipc::has_service("acc:u1"));
+    const uint32_t sm = connect("sm:");
+    const uint32_t account = get_service(sm, "acc:u0");
+    const uint32_t other = get_service(sm, "acc:u0");
+    Buf wire;
+    CHECK_EQ(send_msg(wire, account, cmif(150)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidState);
+    for (const uint32_t command : {100u, 140u, 160u}) {
+        auto initialize = cmif(command, pack(uint64_t{0}));
+        CHECK_EQ(send_msg(wire, account, initialize), 0u);
+        CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidCombination);
+        initialize.has_pid = true;
+        CHECK_EQ(send_msg(wire, account, initialize), 0u);
+        const auto reply = reply_of(wire);
+        CHECK_EQ(result_of(reply), 0u);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+    }
+    CHECK_EQ(send_msg(wire, other, cmif(150)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+    const size_t handles = nxrt::kernel::handle_count();
+    for (const uint32_t command : {0u, 5u, 50u, 101u, 110u, 111u, 130u, 131u, 170u}) {
+        CHECK_EQ(send_msg(wire, account, cmif(command, pack(uint64_t{1}, uint64_t{2}))), 0u);
+        const auto reply = reply_of(wire);
+        CHECK_EQ(result_of(reply), kStub);
+        CHECK(reply.msg.copy.empty() && reply.msg.move.empty());
+        CHECK_EQ(nxrt::kernel::handle_count(), handles);
+    }
+    nxrt::services::register_account_service();
+    const uint32_t next = get_service(sm, "acc:u0");
+    CHECK_EQ(send_msg(wire, next, cmif(150)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kInvalidState);
+    CHECK_EQ(send_msg(wire, other, cmif(150)), 0u);
+    CHECK_EQ(result_of(reply_of(wire)), nxrt::kernel::kNotImplemented);
+}
+
+NXTEST(account_client_rejects_truncated_pid_placeholder_without_initializing) {
+    fresh();
+    nxrt::services::register_account_service();
+    const auto account = nxrt::ipc::make_service("acc:u0");
+    REQUIRE(account != nullptr);
+    const uint64_t placeholder = 0;
+    for (const size_t size : {size_t{0}, size_t{4}, size_t{7}}) {
+        Request req;
+        req.cmd = 160;
+        req.has_pid = true;
+        req.in = reinterpret_cast<const uint8_t*>(&placeholder);
+        req.in_size = size;
+        Response rsp;
+        CHECK_EQ(account->handle(req, rsp), nxrt::kernel::kInvalidSize);
+        CHECK(rsp.out.empty() && rsp.out_copy.empty() && rsp.out_objects.empty());
+    }
+    Request query;
+    query.cmd = 150;
+    Response rsp;
+    CHECK_EQ(account->handle(query, rsp), nxrt::kernel::kInvalidState);
+}
+#endif
+
 NXTEST(returned_object_is_a_session_and_copy_handle_comes_back) {
     fresh();
     const uint32_t ev = nxrt::kernel::handle_add(std::make_shared<nxrt::kernel::KEvent>());

@@ -178,6 +178,14 @@ release write fails, unlike ArbitrateUnlock's fault result for both callers.
 Address-arbitration34/35 remain unavailable: the legacy algorithms lack
 permission-checked atomic access. Stable-memory tests do not justify enabling them.
 
+`register_account_service()` separately opts into process-client initialization
+on `acc:u0` (100/140/160), requiring its PID descriptor and placeholder.
+Sessions share initialized state within that registration; re-registration
+creates a fresh generation. This does not register `acc:u1`, manufacture
+users/network IDs, discard thumbnails successfully, or open any saves.
+Account-switch-lock150 explicitly refuses missing authoritative application
+metadata instead of borrowing the inherited Windows hard-coded answer.
+
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,
 without copying a full image or writing into the source. The SDK can use its

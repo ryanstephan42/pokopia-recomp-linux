@@ -20,6 +20,7 @@
 // (0x407C), 124-100 ResultUserNotExist (0xC87C). Module 110 (nifm) 300 comes from ScarletNX's comment; Switchbrew's page does not
 // list it (checked), so that code is unconfirmed.
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -287,6 +288,38 @@ void setup_sys(ipc::Service& s) {
 }
 
 }  // namespace
+
+#ifndef _WIN32
+void register_account_service() {
+    auto initialized = std::make_shared<std::atomic<bool>>(false);
+    add("acc:u0", [initialized] {
+        return make_iface("acc:u0", [initialized](ipc::Service& s) {
+            const ipc::Handler initialize = [initialized](ipc::Request& req, ipc::Response&) -> uint32_t {
+                if (!req.has_pid || req.in_size < sizeof(uint64_t)) {
+                    NXLOG_W("acc", "InitializeApplicationInfo requires a PID descriptor and placeholder");
+                    return req.has_pid ? kernel::kInvalidSize : kernel::kInvalidCombination;
+                }
+                // This runtime has one process; the wire PID is a placeholder, not an authenticated host identity.
+                initialized->store(true, std::memory_order_release);
+                NXLOG_D("acc", "initialized local process client; account metadata and user operations remain unavailable");
+                return 0;
+            };
+            s.add_cmd(100, "InitializeApplicationInfoV0", initialize);
+            s.add_cmd(140, "InitializeApplicationInfo", initialize);
+            s.add_cmd(160, "InitializeApplicationInfoV2", initialize);
+            s.add_cmd(150, "IsUserAccountSwitchLocked",
+                      [initialized](ipc::Request&, ipc::Response&) -> uint32_t {
+                if (!initialized->load(std::memory_order_acquire)) {
+                    NXLOG_W("acc", "account metadata requested before process-client initialization");
+                    return kernel::kInvalidState;
+                }
+                NXLOG_W("acc", "application account-switch metadata is unavailable; refusing an invented policy");
+                return kernel::kNotImplemented;
+            });
+        });
+    });
+}
+#endif
 
 void register_acc() {
     add("acc:u0", [] { return make_iface("acc:u0", setup_app); });

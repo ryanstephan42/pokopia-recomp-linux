@@ -36,6 +36,8 @@ void register_parental_control_service();
 // Registers only the production random service, backed by the host CSPRNG.
 void register_csrng_service();
 #ifndef _WIN32
+// Process-client initialization on acc:u0 only; account metadata, users and network operations remain unavailable.
+void register_account_service();
 // Requested performance metadata shared with AM; no PSM/battery or host clock control.
 void register_power_service();
 // Read-only language/region queries on set; no set:sys firmware or identity stand-ins.
