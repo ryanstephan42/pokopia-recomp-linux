@@ -63,9 +63,13 @@ The common core/app owner must:
 - Audio capture has no backend/Android permission flow: OpenAudioIn returns
   module 153 / description 513 (NotImplemented), not fabricated captured silence.
   All three input-device enumeration commands return an empty list.
-- Device system/input/output event queries (IAudioDevice 4/11/12) and device
-  notification commands 15–17 return NotImplemented: there is no Android route
-  event producer. Real renderer-frame and audout-release events are unchanged.
+- Device system/input/output event queries (IAudioDevice 4/11/12) return real
+  read-only kernel event handles, initially unsignaled, matching the PC contract.
+  Repeated queries share each event's state through independent handles. No
+  virtual-device change has occurred, and there is no Android route-event
+  producer or fabricated signal. Allocation failure returns an error, never a
+  zero handle. Notification commands 15–17 remain NotImplemented. Real
+  renderer-frame and audout-release events are unchanged.
 - Manual-execution opens, and CPU/manual configurations passed to ordinary
   opens or work-buffer queries, fail at the manager IPC boundary before renderer
   allocations/asserts.
@@ -106,8 +110,9 @@ its existing provenance. New POSIX lifecycle and AAudio code is independent.
 
 The fail-explicit device/control restrictions, corrected device-open argument
 layout and applied audout gain are POSIX-only. Windows retains its existing
-device/event/control defaults and legacy capture model; no Windows audio backend
-was rewritten or device-tested here.
+device/control defaults and legacy capture model. Device event queries now share
+its implementation across platforms, with checked allocation failure; no Windows
+audio backend was rewritten or device-tested here.
 
 ## Asset-free verification
 
@@ -130,6 +135,14 @@ test-only AAudio C-API boundary exercises the **production sink implementation**
 with controlled format negotiation, callback delivery, xruns, timestamps,
 disconnect, pause failure and callbacks during close. It is not a real-device
 test and is never linked into Android.
+
+The `android_audio` group also exercises IAudioDevice event queries through real
+HIPC, including the eight-byte input form. It checks initially unsignaled/read-only
+handles, shared state and independent handle lifetimes, explicit handle-table
+exhaustion/recovery, and a real guest wait canceled across lifecycle suspension
+without signaling the event. The previous POSIX event-refusal assertions were
+replaced; notification/gain refusals remain covered. These checks do not open an
+AAudio stream or prove Android route-change delivery.
 
 The offline replay executes actual PCM16 source, volume, mix and device-sink
 commands through `HostAudioDevice` and the WAV tee, comparing all 96,000 output

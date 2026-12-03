@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
+#include "nxrt/lifecycle.h"
 #include "nxrt/memory.h"
+#include "svc_test_util.h"
 #include "test_framework.h"
 #include "../../runtime/src/services/audren/Dsp/Command/PcmInt16DataSourceCommandVersion1.h"
 #include "../../runtime/src/services/audren/Dsp/Command/DeviceSinkCommand.h"
@@ -10,6 +12,8 @@
 #include "../../runtime/src/services/audren/Integration/HostAudioDevice.h"
 #include "../../runtime/src/services/audren/Server/BehaviourInfo.h"
 #include "../../runtime/src/services/services_internal.h"
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <array>
 #include <fstream>
@@ -189,7 +193,7 @@ NXTEST(audio_user_manager_and_unsupported_capture_are_real_services) {
     services::audio_reset();
 }
 
-NXTEST(device_controls_reject_unproduced_events_and_unapplied_gain) {
+NXTEST(device_controls_reject_unsupported_notifications_and_unapplied_gain) {
     using namespace nxrt;
     services::register_audio();
     auto manager = ipc::make_service("audren:u");
@@ -200,7 +204,7 @@ NXTEST(device_controls_reject_unproduced_events_and_unapplied_gain) {
     REQUIRE(manager->handle(open, opened) == 0);
     REQUIRE(opened.out_objects.size() == 1);
     auto device = opened.out_objects[0];
-    for (uint32_t command : {4u, 11u, 12u, 15u, 16u, 17u}) {
+    for (uint32_t command : {15u, 16u, 17u}) {
         ipc::Request req;
         req.cmd = command;
         ipc::Response rsp;
@@ -236,6 +240,171 @@ NXTEST(device_controls_reject_unproduced_events_and_unapplied_gain) {
     ipc::Response missing;
     CHECK_EQ(device->handle(unknown, missing), (1u << 9) | 153u);
     services::audio_reset();
+}
+
+namespace {
+struct DeviceEventEnvironment {
+    DeviceEventEnvironment() {
+        nxrt::config_clear();
+        nxrt::ipc::registry_reset();
+        nxrt::kernel::kernel_reset();
+        CHECK(nxrt::mem::init());
+        nxrt::svc_init();
+        nxrt::services::audio_reset();
+        nxrt::services::register_audio();
+    }
+    ~DeviceEventEnvironment() {
+        nxrt::lifecycle::set_suspended(false);
+        nxrt::services::audio_reset();
+        nxrt::ipc::registry_reset();
+        nxrt::kernel::kernel_reset();
+        nxrt::mem::shutdown();
+        nxrt::config_clear();
+    }
+};
+
+uint32_t event_svc(uint32_t number, uint32_t handle) {
+    Ctx context{};
+    context.x[0] = handle;
+    nxrt::svc_dispatch(&context, number);
+    return static_cast<uint32_t>(context.x[0]);
+}
+
+uint32_t wait_device_event(uint64_t list, int64_t timeout) {
+    Ctx context{};
+    context.x[1] = list;
+    context.x[2] = 1;
+    context.x[3] = static_cast<uint64_t>(timeout);
+    nxrt::svc_dispatch(&context, 0x18);
+    return static_cast<uint32_t>(context.x[0]);
+}
+
+template<class Fn> bool await_device_wait(Fn predicate) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() >= limit) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+}
+
+NXTEST(device_event_ipc_returns_shared_unsignaled_read_handles_without_device_changes) {
+    using namespace nxrt;
+    DeviceEventEnvironment environment;
+    auto manager = nxsvc::connect("audren:u");
+    REQUIRE(manager.valid());
+    auto device = manager.sub(manager.call(2, nxsvc::Args().u64(0)));
+    auto other_device = manager.sub(manager.call(2, nxsvc::Args().u64(0)));
+    REQUIRE(device.valid() && other_device.valid());
+    const uint64_t list = mem::alloc_kernel(mem::kPage);
+    REQUIRE(list);
+    std::array<std::shared_ptr<kernel::EventState>, 3> states;
+    const uint32_t commands[] = {4, 11, 12};
+    for (size_t i = 0; i < std::size(commands); ++i) {
+        const auto before = kernel::handle_count();
+        const auto reply = device.call(commands[i], nxsvc::Args().u64(0));
+        REQUIRE(reply.ok() && reply.copy.size() == 1);
+        CHECK(reply.move.empty() && reply.objects.empty());
+        CHECK(std::all_of(reply.out.begin(), reply.out.end(), [](uint8_t b) { return b == 0; }));
+        CHECK_EQ(kernel::handle_count(), before + 1);
+        const uint32_t handle = reply.copy[0];
+        auto event = kernel::handle_as<kernel::KEvent>(handle);
+        REQUIRE(event != nullptr);
+        CHECK(!event->writable && !event->signaled());
+        states[i] = event->state;
+        CHECK(mem::copy_to_guest(list, &handle, sizeof handle));
+        CHECK_EQ(wait_device_event(list, 0), kernel::kTimedOut);
+        CHECK_EQ(event_svc(0x11, handle), kernel::kInvalidHandle);
+        CHECK_EQ(event_svc(0x17, handle), kernel::kInvalidState);
+        CHECK_EQ(event_svc(0x12, handle), kernel::kOk);
+        const auto alias = other_device.call(commands[i], nxsvc::Args().u64(0));
+        REQUIRE(alias.ok() && alias.copy.size() == 1);
+        auto copy = kernel::handle_as<kernel::KEvent>(alias.copy[0]);
+        REQUIRE(copy != nullptr);
+        CHECK(alias.copy[0] != handle && copy->state == event->state && !copy->writable);
+        CHECK_EQ(event_svc(0x16, handle), kernel::kOk);
+        const uint32_t remaining = alias.copy[0];
+        CHECK(mem::copy_to_guest(list, &remaining, sizeof remaining));
+        CHECK_EQ(wait_device_event(list, 0), kernel::kTimedOut);
+        CHECK_EQ(event_svc(0x16, remaining), kernel::kOk);
+        CHECK_EQ(kernel::handle_count(), before);
+    }
+    CHECK(states[0] != states[1] && states[0] != states[2] && states[1] != states[2]);
+    // Closing service sessions/resetting their state cannot revoke a copied event.
+    const auto reply = device.call(12, nxsvc::Args().u64(0));
+    REQUIRE(reply.ok() && reply.copy.size() == 1);
+    const uint32_t retained = reply.copy[0];
+    device.close();
+    other_device.close();
+    manager.close();
+    services::audio_reset();
+    CHECK(mem::copy_to_guest(list, &retained, sizeof retained));
+    CHECK_EQ(wait_device_event(list, 0), kernel::kTimedOut);
+    CHECK_EQ(event_svc(0x16, retained), kernel::kOk);
+    CHECK_EQ(kernel::handle_count(), size_t{0});
+}
+
+NXTEST(device_output_event_wait_cancels_through_lifecycle_without_fabricated_signal) {
+    using namespace nxrt;
+    namespace life = lifecycle;
+    DeviceEventEnvironment environment;
+    auto manager = nxsvc::connect("audren:u");
+    auto device = manager.sub(manager.call(2, nxsvc::Args().u64(0)));
+    REQUIRE(device.valid());
+    const auto reply = device.call(12, nxsvc::Args().u64(0));
+    REQUIRE(reply.ok() && reply.copy.size() == 1);
+    const uint32_t handle = reply.copy[0];
+    auto event = kernel::handle_as<kernel::KEvent>(handle);
+    REQUIRE(event != nullptr);
+    const uint64_t list = mem::alloc_kernel(mem::kPage);
+    REQUIRE(list && mem::copy_to_guest(list, &handle, sizeof handle));
+    std::atomic<uint32_t> waiter{0}, result{~0u};
+    std::thread worker([&] {
+        waiter = kernel::main_thread_adopt(0x8000, "audio-device-wait");
+        if (!waiter.load()) return;
+        result = wait_device_event(list, -1);
+        kernel::main_thread_release();
+    });
+    const bool waiting = await_device_wait([] { return life::snapshot().waiting == 1; });
+    const auto generation = life::set_suspended(true);
+    const bool suspended = life::wait_suspended(generation, 5000);
+    const auto cancelled = event_svc(0x19, waiter.load());
+    const bool parked = await_device_wait([] { return life::snapshot().parked == 1; });
+    const bool withheld = result.load() == ~0u;
+    life::set_suspended(false);
+    worker.join();
+    CHECK(waiting && suspended && parked && withheld);
+    CHECK_EQ(cancelled, kernel::kOk);
+    CHECK_EQ(result.load(), kernel::kCancelled);
+    CHECK(!event->signaled());
+    CHECK_EQ(wait_device_event(list, 0), kernel::kTimedOut);
+    CHECK_EQ(event_svc(0x16, handle), kernel::kOk);
+    CHECK_EQ(life::snapshot().participants, size_t{0});
+}
+
+NXTEST(device_event_handle_exhaustion_returns_error_without_zero_copy_handle) {
+    using namespace nxrt;
+    DeviceEventEnvironment environment;
+    auto manager = nxsvc::connect("audren:u");
+    auto device = manager.sub(manager.call(2, nxsvc::Args().u64(0)));
+    REQUIRE(device.valid());
+    auto filler = std::make_shared<kernel::KEvent>();
+    std::vector<uint32_t> handles;
+    while (const auto handle = kernel::handle_add(filler)) handles.push_back(handle);
+    REQUIRE(!handles.empty());
+    for (uint32_t command : {4u, 11u, 12u}) {
+        const auto reply = device.call(command, nxsvc::Args().u64(0));
+        CHECK_EQ(reply.svc_rc, kernel::kOk);
+        CHECK_EQ(reply.result, kernel::kOutOfHandles);
+        CHECK(reply.copy.empty() && reply.move.empty() && reply.objects.empty());
+    }
+    kernel::handle_close(handles.back());
+    handles.pop_back();
+    const auto recovered = device.call(12, nxsvc::Args().u64(0));
+    REQUIRE(recovered.ok() && recovered.copy.size() == 1 && recovered.copy[0]);
+    CHECK_EQ(event_svc(0x16, recovered.copy[0]), kernel::kOk);
+    for (const auto handle : handles) kernel::handle_close(handle);
 }
 
 NXTEST(renderer_mode_and_device_revision_are_validated_at_the_manager_boundary) {

@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 
 #include "audren/Integration/HostAudioDevice.h"
 #include "audren/Integration/IWritableEvent.h"
@@ -302,17 +303,23 @@ std::shared_ptr<Service> make_audio_device([[maybe_unused]] uint32_t revision) {
             return 0;
         };
         auto event_cmd = [](size_t which) {
-#ifndef _WIN32
-            (void)which;
-            return [](Request&, Response&) -> uint32_t { return kResultNotImplemented; };
-#else
             return [which](Request&, Response& rsp) -> uint32_t {
                 std::lock_guard<std::mutex> lk(st().mu);
-                if (!st().device_events[which]) st().device_events[which] = std::make_shared<ServiceEvent>(false);
-                rsp.out_copy.push_back(st().device_events[which]->new_handle());
+                try {
+                    rsp.out_copy.reserve(rsp.out_copy.size() + 1);
+                    if (!st().device_events[which]) st().device_events[which] = std::make_shared<ServiceEvent>(false);
+                    const auto handle = st().device_events[which]->new_handle();
+                    if (!handle) {
+                        NXLOG_W("audren", "QueryAudioDevice event %zu: no kernel handle available", which);
+                        return kernel::kOutOfHandles;
+                    }
+                    rsp.out_copy.push_back(handle);
+                } catch (const std::bad_alloc&) {
+                    NXLOG_W("audren", "QueryAudioDevice event %zu: allocation failed", which);
+                    return kernel::kOutOfMemory;
+                }
                 return 0;
             };
-#endif
         };
         s.add_cmd(0, "ListAudioDeviceName", list_names);
         s.add_cmd(1, "SetAudioDeviceOutputVolume", set_volume);
