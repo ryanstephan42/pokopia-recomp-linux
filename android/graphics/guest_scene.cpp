@@ -29,6 +29,20 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     synthetic_switch2.platform = game::Platform::Switch2;
     game::set_current(&synthetic_switch2);
     const auto& limits = app.dev->properties().limits;
+    std::printf("format oracle: maintenance5 enabled=%u\n", app.dev->features().maintenance5 ? 1u : 0u);
+    if (!app.dev->features().maintenance5) {
+        for (const auto format : {VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR, VK_FORMAT_A8_UNORM_KHR}) {
+            const auto before = app.dev->format_check_stats().checks;
+            const auto properties = app.dev->format_properties(format);
+            gfx::ImageDesc image;
+            image.format = format;
+            std::string why;
+            if (properties.bufferFeatures || properties.linearTilingFeatures || properties.optimalTilingFeatures ||
+                app.dev->image_supported(image, &why) || why.find("not enabled") == std::string::npos ||
+                app.dev->format_check_stats().checks != before)
+                return fail("unavailable maintenance5 format reached a native query or advertised support");
+        }
+    }
     const bool queries_ok = query(NVN_DEVICE_INFO_API_MAJOR_VERSION) == 231 &&
         query(NVN_DEVICE_INFO_UNIFORM_BUFFER_ALIGNMENT) == 256 &&
         query(NVN_DEVICE_INFO_VERTEX_ATTRIBUTES) == static_cast<int>(std::min(32u, limits.maxVertexInputAttributes)) &&
@@ -100,8 +114,14 @@ bool check_guest_nvn(nvnapp::App& app, std::string* error) {
     api.nvnCommandBufferClearColor(cb, 0, color, NVN_CLEAR_COLOR_MASK_RGBA);
     if (!app.end_and_submit(*command)) return fail("NVN command recording/submission failed");
     std::vector<uint8_t> pixels;
-    if (!app.present_and_capture(index, &pixels) || pixels.size() != size_t{app.width} * app.height * 4)
+    const auto extent = app.rend->extent();
+    if (!app.present_and_capture(index, &pixels) || pixels.size() != size_t{extent.width} * extent.height * 4) {
+        const auto stats = app.rend->stats();
+        std::fprintf(stderr, "capture: renderer=%ux%u guest=%dx%d bytes=%zu presents=%llu result=%d\n",
+                     extent.width, extent.height, app.width, app.height, pixels.size(),
+                     static_cast<unsigned long long>(stats.presents_succeeded), static_cast<int>(stats.last_result));
         return fail("NVN presentation did not yield complete readback");
+    }
     for (size_t offset = 0; offset < pixels.size(); offset += 4)
         if (pixels[offset] != 255 || pixels[offset + 1] != 0 || std::abs(int{pixels[offset + 2]} - 64) > 1 || pixels[offset + 3] != 255)
             return fail("NVN command replay produced incorrect pixels");

@@ -556,6 +556,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT agpl = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
     VkPhysicalDeviceTransformFeedbackFeaturesEXT atfb = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT au8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT};
+    VkPhysicalDeviceMaintenance5FeaturesKHR am5 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
     VkPhysicalDevicePresentIdFeaturesKHR apid = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
     VkPhysicalDeviceAntiLagFeaturesAMD aal = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
     std::vector<const char*> dev_exts;
@@ -579,6 +580,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     const bool x_tfb = add_ext(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, &atfb);
     // 8-bit index buffers (the EXT and the KHR extension share the feature struct)
     const bool x_u8 = add_ext(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, &au8) || add_ext("VK_KHR_index_type_uint8", &au8);
+    const bool x_m5 = add_ext(VK_KHR_MAINTENANCE_5_EXTENSION_NAME, &am5);
     // pipelines linked from separately compiled shader parts (nvn_gpl.cpp): needs VK_KHR_pipeline_library next to the extension itself
     const bool x_gpl = has_dext(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has_dext(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
                        add_ext(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, &agpl);
@@ -646,6 +648,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.dynamic_rendering_unused_attachments = x_drua && adrua.dynamicRenderingUnusedAttachments;
     features_.transform_feedback = x_tfb && atfb.transformFeedback;
     features_.index_type_uint8 = x_u8 && au8.indexTypeUint8;
+    features_.maintenance5 = x_m5 && am5.maintenance5;
     if (features_.transform_feedback) {   // transformFeedbackQueries is a property: the primitive counters of indirect draws under feedback need it
         VkPhysicalDeviceTransformFeedbackPropertiesEXT tfp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
         VkPhysicalDeviceProperties2 tfpp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &tfp};
@@ -829,6 +832,19 @@ FormatCheckStats Device::format_check_stats() const {
     return {impl_->fmt_checks.load(), impl_->fmt_hits.load(), impl_->fmt_rejected.load()};
 }
 
+bool Device::format_enum_enabled(VkFormat format) const {
+    if (!physical_ || format == VK_FORMAT_UNDEFINED) return false;
+    if (format == VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR || format == VK_FORMAT_A8_UNORM_KHR)
+        return features_.maintenance5;
+    return true;
+}
+
+VkFormatProperties Device::format_properties(VkFormat format) const {
+    VkFormatProperties properties{};
+    if (format_enum_enabled(format)) vkGetPhysicalDeviceFormatProperties(physical_, format, &properties);
+    return properties;
+}
+
 bool Device::image_supported(const ImageDesc& d, std::string* why) {
     auto no = [&](const std::string& m) {
         if (why) *why = m;
@@ -837,6 +853,7 @@ bool Device::image_supported(const ImageDesc& d, std::string* why) {
     char fmtbuf[48];
     std::snprintf(fmtbuf, sizeof fmtbuf, "format %d", static_cast<int>(d.format));
     if (d.format == VK_FORMAT_UNDEFINED) return no("VK_FORMAT_UNDEFINED");
+    if (!format_enum_enabled(d.format)) return no(std::string(fmtbuf) + ": format extension/feature is not enabled");
     if (!d.width || !d.height || !d.depth || !d.mip_levels || !d.array_layers) return no("a zero image dimension");
     if (is_astc(d.format) && !features_.astc_ldr) return no(std::string(fmtbuf) + ": ASTC, textureCompressionASTC_LDR is not available on " + props_.deviceName);
     if (is_bc(d.format) && !features_.bc) return no(std::string(fmtbuf) + ": BC, textureCompressionBC is not available on " + props_.deviceName);

@@ -120,6 +120,7 @@ struct DeviceFeatures {
     bool dynamic_rendering_unused_attachments = false;
     bool transform_feedback = false, transform_feedback_queries = false;   // VK_EXT_transform_feedback (the feedback queries: transformFeedbackQueries)
     bool index_type_uint8 = false;        // VK_EXT/KHR_index_type_uint8 (8-bit index buffers, indexTypeUint8)
+    bool maintenance5 = false;            // VK_KHR_maintenance5, including its optional format enums
     bool debug_labels = false;            // VK_EXT_debug_utils is enabled on the instance (command buffer labels)
     bool occlusion_query = false, occlusion_query_precise = false, pipeline_statistics_query = false;
     bool sparse_binding = false, sparse_residency_image2d = false, sparse_residency_image3d = false, sparse_residency_aliased = false;
@@ -187,6 +188,9 @@ public:
     // Image formats: every image is checked with vkGetPhysicalDeviceImageFormatProperties2 (format, type, tiling, usage,
     // flags) and against the enabled compression features BEFORE vkCreateImage. Desktop NVIDIA GPUs have no ASTC and a
     // blind vkCreateImage with an ASTC format took the driver down in Wonder's Windows port. Results are cached.
+    // Maintenance5-only enums must be gated before even issuing capability queries.
+    bool format_enum_enabled(VkFormat format) const;
+    VkFormatProperties format_properties(VkFormat format) const;
     bool image_supported(const ImageDesc& d, std::string* why = nullptr);
     VkResult create_image(const ImageDesc& d, Image* out, std::string* why = nullptr);   // VK_ERROR_FORMAT_NOT_SUPPORTED when refused
     void destroy_image(Image& img);

@@ -116,9 +116,10 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
     std::vector<uint8_t> pixels;
     const bool captured = app.present_and_capture(index, &pixels);
     if (!captured || app.validation().errors) return fail("32-slot draw/capture reported a native or validation error");
-    if (pixels.size() != static_cast<size_t>(texture->width) * texture->height * 4)
+    const auto extent = app.rend->extent();
+    if (pixels.size() != static_cast<size_t>(extent.width) * extent.height * 4)
         return fail("32-slot capture has the wrong byte count");
-    const size_t center = (static_cast<size_t>(texture->height / 2) * texture->width + texture->width / 2) * 4;
+    const size_t center = (static_cast<size_t>(extent.height / 2) * extent.width + extent.width / 2) * 4;
     const auto stats = nvn::backend_stats();
     std::printf("vertex oracle: draws=%llu skipped=%llu unsupported=%llu center=%u/%u/%u background=%u/%u/%u\n",
                 static_cast<unsigned long long>(stats.draws), static_cast<unsigned long long>(stats.draws_skipped),

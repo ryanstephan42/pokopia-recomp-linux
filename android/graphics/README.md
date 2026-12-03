@@ -192,6 +192,22 @@ installed only into the test program object: this does not prove Maxwell
 translation, game shader-cache ingestion or a rendered game frame.
 The ordinary `pokopia_guest_nvn_probe` retains its smaller-device/SwiftShader
 coverage without the GLSL compiler or a 32-native-input requirement.
+It also runs on the SDK SwiftShader ICD: its headless surface fixes the actual
+output to1280x720 despite a64x48 guest texture, so capture checks use the real
+renderer extent rather than pretending the guest requested size is the surface
+size. Both software drivers pass real replay/presentation/readback across two
+backend lifetimes.
+
+The Vulkan1.3 Device enables `VK_KHR_maintenance5` and its feature only when
+available. Its A1B5G5R5/A8 format enums are otherwise excluded before native
+capability queries, image creation and image/buffer-view creation (including
+the raw sparse-image path). Returning zero capabilities is explicit
+unavailability, not a substitute texture conversion. The SwiftShader oracle
+checks the absent-feature branch and zero native image-query count; the other
+software ICD exercises the enabled-feature branch. This removes the prior
+`VUID-vkGetPhysicalDeviceFormatProperties-format-parameter` errors without
+claiming unsupported formats work.
+
 Descriptor limits conservatively budget five graphics stages and three
 internal uniform buffers. Each shader still needs per-program validation.
 

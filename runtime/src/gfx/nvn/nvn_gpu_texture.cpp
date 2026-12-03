@@ -403,6 +403,7 @@ bool create_sparse_texture(Texture* t, TexGpu* g, const Shape& s, std::string* w
     const bool to_bc7 = g->fmt->astc && !ft.astc_ldr;
     const VkFormat fmt = to_bc7 ? (g->fmt->srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK) : g->fmt->vk;
     if (fmt == VK_FORMAT_UNDEFINED) { *why = "no Vulkan format"; return false; }
+    if (!device().format_enum_enabled(fmt)) { *why = "format extension/feature is not enabled"; return false; }
     auto sp = std::make_unique<SparseState>();
     sp->L = compute_texture_layout(t->b);
     if (!sp->L.valid || !sp->L.block_linear || sp->L.layout.levels.size() < s.levels) { *why = "no block-linear layout"; return false; }
@@ -514,19 +515,17 @@ bool create_sparse_texture(Texture* t, TexGpu* g, const Shape& s, std::string* w
 // depth attachment (D), and as a uniform texel buffer (U). A GPU difference (AMD vs NVIDIA) in a format the game uses is a candidate for a
 // picture that is right on one and wrong on the other. ASTC is left out (BC7 stand-ins where the GPU has no ASTC).
 void report_format_support() {
-    const VkPhysicalDevice pd = device().physical();
     int listed = 0;
     for (int i = 0; i < format_count(); ++i) {
         const FormatInfo* f = format_at(i);
         if (!f || f->astc || f->vk == VK_FORMAT_UNDEFINED) continue;
-        VkFormatProperties fp = {};
         VkFormat v = f->vk;
-        vkGetPhysicalDeviceFormatProperties(pd, v, &fp);
+        auto fp = device().format_properties(v);
         const VkFormatFeatureFlags want_img = f->aspect == kAspectColor ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
         bool fell_back = false;
         if (!(fp.optimalTilingFeatures & want_img) && f->vk_fallback != VK_FORMAT_UNDEFINED) {
             v = f->vk_fallback;
-            vkGetPhysicalDeviceFormatProperties(pd, v, &fp);
+            fp = device().format_properties(v);
             fell_back = true;
         }
         const VkFormatFeatureFlags o = fp.optimalTilingFeatures;
@@ -1012,6 +1011,10 @@ void fill_zero(Frame& f, TexGpu& g) {
 // The view with these fields, created once and cached on the image.
 VkImageView view_for(TexGpu& g, VkImageViewType type, uint32_t base_level, uint32_t level_count, uint32_t base_layer, uint32_t layer_count,
                      VkFormat fmt, VkImageAspectFlags aspect, const VkComponentMapping& swz) {
+    if (!device().format_enum_enabled(fmt)) {
+        note_unsupported("image view format requires an enabled native format extension");
+        return VK_NULL_HANDLE;
+    }
     const std::array<uint32_t, 12> key = {static_cast<uint32_t>(type), base_level, level_count, base_layer, layer_count,
                                           static_cast<uint32_t>(fmt), static_cast<uint32_t>(aspect), static_cast<uint32_t>(swz.r),
                                           static_cast<uint32_t>(swz.g), static_cast<uint32_t>(swz.b), static_cast<uint32_t>(swz.a), 0u};
@@ -1027,8 +1030,7 @@ VkImageView view_for(TexGpu& g, VkImageViewType type, uint32_t base_level, uint3
     VkImageViewUsageCreateInfo uc = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
     {
         constexpr VkImageUsageFlags kViewUsages = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        VkFormatProperties fp = {};
-        vkGetPhysicalDeviceFormatProperties(device().physical(), fmt, &fp);
+        const auto fp = device().format_properties(fmt);
         VkImageUsageFlags u = g.usage & kViewUsages;
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) u &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u &= ~VK_IMAGE_USAGE_STORAGE_BIT;
@@ -1464,8 +1466,7 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why) {
     static int logged = 0;
     if (logged++ < 60)
         NXLOG_I(kTag, "texture %u: %s %dx%d now rendered at %ux%u (%s)", t->id, g->fmt ? g->fmt->name : "?", t->b.width, t->b.height, s.base.width, s.base.height, why);
-    VkFormatProperties fp = {};
-    vkGetPhysicalDeviceFormatProperties(device().physical(), g->format, &fp);
+    const auto fp = device().format_properties(g->format);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     const bool can_blit = g->layout != VK_IMAGE_LAYOUT_UNDEFINED && s.samples <= 1 && (fp.optimalTilingFeatures & need) == need &&
                           (g->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && (g->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -2508,8 +2509,7 @@ bool buffer_format_ok(VkFormat f, bool storage) {
     std::lock_guard<std::mutex> lk(mu);
     auto it = cache.find(f);
     if (it == cache.end()) {
-        VkFormatProperties p = {};
-        vkGetPhysicalDeviceFormatProperties(device().physical(), f, &p);
+        const auto p = device().format_properties(f);
         it = cache.emplace(f, p.bufferFeatures).first;
     }
     return (it->second & (storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT)) != 0;
@@ -2517,6 +2517,10 @@ bool buffer_format_ok(VkFormat f, bool storage) {
 }  // namespace
 
 VkBufferView make_buffer_view(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range, VkFormat format) {
+    if (!device().format_enum_enabled(format)) {
+        note_unsupported("buffer view format requires an enabled native format extension");
+        return VK_NULL_HANDLE;
+    }
     std::lock_guard<std::mutex> lk(g_bufview_mu);
     const BufViewKey key{buffer, offset, range, format};
     if (auto it = g_bufviews.find(key); it != g_bufviews.end()) return it->second;
