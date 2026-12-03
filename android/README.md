@@ -142,12 +142,21 @@ signaling, clearing, atomic readable reset and synchronization cancellation.
 Allocation failures do not strand the handle-table lock or leak a half-pair.
 The system-tick query uses the existing production clock. Wait deadlines saturate
 instead of overflowing. The current-processor query lacks a POSIX scheduler
-provider. Mutex/process-key/address-arbitration SVCs remain unavailable:
-their corrected arithmetic does not supply permission-aware guest-memory
-borrows or owner-scoped waiter/handle validation. Memory borrows must exclude
-unmap/protection changes during access, never span a park, and be reacquired
-for handover. Compiling or testing the underlying algorithms with stable
-memory is not proof those entrypoints can be blindly registered.
+provider. POSIX `ArbitrateLock`/`ArbitrateUnlock` use short atomic accesses
+under the owned-page lock, with fresh permission checks after parking.
+Waiters retain real owner/thread objects and transfer to the selected owner,
+even when the handover write fails. A lost-race word comparison precedes owner
+validation; tags are stored verbatim and pseudo owner handles are rejected.
+Owner exit wakes its queued waiters with `InvalidState` without rewriting
+the word. Late arrivals against an already-exited owner are explicitly refused
+with `InvalidState` (the hardware behavior for that exceptional race remains
+unconfirmed). Effective guest priorities inherit transitively for handover
+ordering and `GetThreadPriority`; native POSIX scheduling is unchanged.
+Equal-priority waiters currently use FIFO, pending firmer protocol evidence.
+Process-key/address-arbitration SVCs remain unavailable: their legacy
+address-only algorithms still lack the checked memory and ownership model.
+Neither stable-memory backend tests nor the new mutex path justify blindly
+registering those other four entrypoints.
 
 `register_romfs_service(absolute_directory)` opts into read-only `fsp-srv`.
 It reuses the production virtual RomFS tables and reads source files on demand,

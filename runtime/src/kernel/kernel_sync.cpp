@@ -166,11 +166,17 @@ void wake_thread(KThread& t, uint32_t result) {
 void thread_mark_exited(KThread& t) {
     Guard g;
     t.exited = true;
+#ifndef _WIN32
+    mutex_thread_exited_locked(t);
+#endif
     for (KThread* w : g_sync_waiters) wake_cv(*w);
 }
 
 void sync_reset() {
     Guard g;
+#ifndef _WIN32
+    mutex_reset_locked();
+#endif
     g_sync_waiters.clear();
     g_mutex_waiters.clear();
     g_cv_waiters.clear();
@@ -200,6 +206,9 @@ std::string sync_wait_report() {
     list("WaitForAddress", g_addr_waiters, &KThread::wait_addr);
     list("process-wide key", g_cv_waiters, &KThread::wait_key);
     list("mutex hand-over", g_mutex_waiters, &KThread::wait_mutex);
+#ifndef _WIN32
+    mutex_report_locked(out);
+#endif
     std::snprintf(b, sizeof b, "  WaitSynchronization waiters: %zu\n", g_sync_waiters.size());
     out += b;
     return out;

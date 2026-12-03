@@ -74,6 +74,10 @@ bool is_mapped(uint64_t addr, uint64_t size);                // every byte of th
 #ifndef _WIN32
 // Validate owned writable pages and copy while excluding protection/unmap changes.
 bool copy_to_guest(uint64_t addr, const void* source, uint64_t size);
+// Short atomic accesses under the owned-page lock; no pointer or mapping borrow escapes.
+// Loads require readable pages, stores require writable pages. Failure leaves value/memory unchanged.
+bool atomic_load_u32(uint64_t addr, uint32_t& value);
+bool atomic_store_u32(uint64_t addr, uint32_t value);
 // Process-owned memfd backing, retained until shutdown. The primary is a private
 // host address, not guest VA; exact guest views share its pages, never copies.
 uint64_t shared_create(uint64_t size);

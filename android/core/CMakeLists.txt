@@ -31,6 +31,7 @@ add_library(nxrt_android_core STATIC
   "${runtime}/src/kernel/time.cpp"
   "${runtime}/src/kernel/handles.cpp"
   "${runtime}/src/kernel/kernel_sync.cpp"
+  "${runtime}/src/kernel/mutex_posix.cpp"
   "${runtime}/src/kernel/svc.cpp"
   "${runtime}/src/kernel/svc_memory.cpp"
   "${runtime}/src/kernel/svc_info.cpp"

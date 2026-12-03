@@ -6,6 +6,9 @@
 #include <limits>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
@@ -114,8 +117,7 @@ bool waiting() {
 }
 
 #ifndef _WIN32
-// Direct backend tests use stable RW allocations. The guest-word SVCs are not
-// registered until the memory backend can lend permission-checked atomic access.
+// Direct legacy backend tests use stable RW allocations, not the checked mutex SVC path.
 struct WordWait {
     uint64_t word = 0, key = 0;
     uint32_t owner = 0;
@@ -162,8 +164,267 @@ bool queued(const char* kind, size_t count = 1) {
     while ((pos = report.find(kind, pos)) != std::string::npos) { ++found; ++pos; }
     return found == count;
 }
+
+struct GuestMain {
+    uint32_t handle = k::main_thread_adopt(0x8000, "mutex-main");
+    ~GuestMain() { k::main_thread_release(); }
+};
+
+uint32_t mutex_lock(uint32_t owner, uint64_t word, uint32_t tag) {
+    ::Ctx c{};
+    c.x[0] = 0xabcdef0000000000ull | owner;
+    c.x[1] = word;
+    c.x[2] = 0xabcdef0000000000ull | tag;
+    nxrt::svc_dispatch(&c, 0x1A);
+    return static_cast<uint32_t>(c.x[0]);
+}
+
+uint32_t mutex_unlock(uint64_t word) {
+    ::Ctx c{};
+    c.x[0] = word;
+    nxrt::svc_dispatch(&c, 0x1B);
+    return static_cast<uint32_t>(c.x[0]);
+}
+
+int priority(uint32_t handle) {
+    ::Ctx c{};
+    c.x[1] = handle;
+    nxrt::svc_dispatch(&c, 0x0C);
+    CHECK_EQ(c.x[0], uint64_t{k::kOk});
+    return static_cast<int>(c.x[1]);
+}
+
+struct MutexWait {
+    uint64_t word = 0;
+    uint32_t owner = 0, tag = 0;
+    bool unlock_only = false;
+    uint32_t result = ~0u, unlock_result = ~0u, observed_word = 0;
+    std::atomic<bool> entered{false}, release{false}, returned{false};
+};
+
+void mutex_waiter(::Ctx* c) {
+    auto& w = *reinterpret_cast<MutexWait*>(c->x[0]);
+    if (w.unlock_only) {
+        w.result = mutex_unlock(w.word);
+    } else {
+        w.result = mutex_lock(w.owner, w.word, w.tag);
+        if (w.result == k::kOk) {
+            nxrt::mem::atomic_load_u32(w.word, w.observed_word);
+            w.entered = true;
+            const bool quiet = nxrt::lifecycle::begin_quiescent_wait();
+            const bool released = wait_until([&] { return w.release.load(); });
+            if (quiet) nxrt::lifecycle::end_quiescent_wait();
+            w.unlock_result = released ? mutex_unlock(w.word) : k::kTimedOut;
+        }
+    }
+    w.returned = true;
+}
+
+uint32_t start_mutex_waiter(MutexWait& wait, int prio = 44) {
+    constexpr uint64_t entry = 0x100200;
+    nxrt::fn_register(entry, mutex_waiter);
+    k::ThreadParams p;
+    p.entry = entry;
+    p.arg = reinterpret_cast<uint64_t>(&wait);
+    p.stack_top = nxrt::mem::alloc_kernel(0x4000) + 0x4000;
+    p.prio = prio;
+    const uint32_t handle = k::thread_create(p);
+    if (!wait.tag) wait.tag = handle;
+    if (!handle || k::thread_start(handle) != k::kOk) std::_Exit(3);
+    return handle;
+}
 #endif
 }
+
+#ifndef _WIN32
+NXTEST(guest_word_atomics_use_owned_page_permissions_not_query_metadata) {
+    Scope scope;
+    namespace memory = nxrt::mem;
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t word = memory::alloc_kernel(page);
+    REQUIRE(word != 0);
+    const auto prior = memory::vm_query(word);
+    REQUIRE(memory::atomic_store_u32(word, 0x12345678));
+    uint32_t value = 0;
+    REQUIRE(memory::atomic_load_u32(word, value));
+    CHECK_EQ(value, 0x12345678u);
+    value = 0xabcdef01;
+    CHECK(!memory::atomic_load_u32(word + 1, value));
+    CHECK_EQ(value, 0xabcdef01u);
+    CHECK(!memory::atomic_store_u32(word + 1, 0));
+    memory::vm_set(word, page, memory::kMemHeap, 3);
+    REQUIRE(memory::protect(word, page, memory::Prot::R));
+    CHECK(!memory::atomic_store_u32(word, 0));
+    REQUIRE(memory::atomic_load_u32(word, value));
+    CHECK_EQ(value, 0x12345678u);
+    REQUIRE(memory::protect(word, page, memory::Prot::None));
+    value = 0xabcdef01;
+    CHECK(!memory::atomic_load_u32(word, value));
+    CHECK_EQ(value, 0xabcdef01u);
+    CHECK(!memory::atomic_store_u32(word, 0));
+    REQUIRE(memory::decommit(word, page));
+    CHECK(!memory::atomic_load_u32(word, value));
+    CHECK(!memory::atomic_store_u32(word, 0));
+    REQUIRE(memory::commit(word, page));
+    CHECK(memory::atomic_store_u32(word, 7));
+    memory::vm_set(word, page, prior.state, prior.perm);
+}
+
+NXTEST(mutex_svcs_validate_access_before_owner_and_preserve_the_lost_race_path) {
+    Scope scope;
+    GuestMain main;
+    REQUIRE(main.handle != 0);
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t word = nxrt::mem::alloc_kernel(page);
+    REQUIRE(word != 0);
+    REQUIRE(nxrt::mem::atomic_store_u32(word, 0));
+    CHECK_EQ(mutex_lock(0xdead, word, 7), k::kOk);
+    CHECK_EQ(mutex_lock(main.handle, word + 1, 7), k::kInvalidAddress);
+    CHECK_EQ(mutex_lock(main.handle, nxrt::mem::kGuestVaEnd + 1, 7), k::kInvalidMemoryState);
+    Pair event;
+    REQUIRE(event.create());
+    for (uint32_t owner : {0xdeadu, event.read, k::kPseudoCurrentThread, k::kPseudoCurrentProcess}) {
+        REQUIRE(nxrt::mem::atomic_store_u32(word, owner | k::kHandleWaitMask));
+        CHECK_EQ(mutex_lock(owner, word, 7), k::kInvalidHandle);
+    }
+    REQUIRE(nxrt::mem::atomic_store_u32(word, 0));
+    REQUIRE(nxrt::mem::protect(word, page, nxrt::mem::Prot::R));
+    CHECK_EQ(mutex_lock(0xdead, word, 7), k::kOk);
+    CHECK_EQ(mutex_unlock(word), k::kInvalidMemoryState);
+    REQUIRE(nxrt::mem::protect(word, page, nxrt::mem::Prot::None));
+    CHECK_EQ(mutex_lock(0xdead, word, 7), k::kInvalidMemoryState);
+    CHECK_EQ(mutex_unlock(word), k::kInvalidMemoryState);
+    REQUIRE(nxrt::mem::protect(word, page, nxrt::mem::Prot::RW));
+}
+
+NXTEST(mutex_svcs_scope_waiters_to_retained_owners_and_handoff_verbatim_tags) {
+    Scope scope;
+    GuestMain main;
+    REQUIRE(main.handle != 0);
+    const uint64_t word = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(word != 0);
+    REQUIRE(nxrt::mem::atomic_store_u32(word, main.handle | k::kHandleWaitMask));
+    MutexWait low;
+    low.word = word;
+    low.owner = main.handle;
+    low.release = true;
+    const uint32_t low_handle = start_mutex_waiter(low, 50);
+    REQUIRE(wait_until([] { return queued("owned mutex", 1); }));
+    MutexWait high;
+    high.word = word;
+    high.owner = main.handle;
+    high.tag = 0x13579;
+    const uint32_t high_handle = start_mutex_waiter(high, 35);
+    REQUIRE(wait_until([] { return queued("owned mutex", 2); }));
+    CHECK_EQ(priority(main.handle), 35);
+    MutexWait other;
+    other.word = word;
+    other.unlock_only = true;
+    const uint32_t other_handle = start_mutex_waiter(other);
+    join(other_handle);
+    CHECK_EQ(other.result, k::kOk);
+    CHECK(queued("owned mutex", 2));
+    CHECK(!low.entered && !high.entered);
+    REQUIRE(nxrt::mem::atomic_store_u32(word, main.handle | k::kHandleWaitMask));
+    k::handle_close(main.handle);
+    CHECK_EQ(priority(k::kPseudoCurrentThread), 35);
+    bool suspended;
+    {
+        nxrt::lifecycle::Boundary boundary(nxrt::lifecycle::BoundaryKind::Svc);
+        const bool quiet = nxrt::lifecycle::begin_quiescent_wait();
+        const auto generation = nxrt::lifecycle::set_suspended(true);
+        suspended = nxrt::lifecycle::wait_suspended(generation, 1000);
+        nxrt::lifecycle::set_suspended(false);
+        if (quiet) nxrt::lifecycle::end_quiescent_wait();
+    }
+    CHECK(suspended);
+    CHECK_EQ(mutex_unlock(word), k::kOk);
+    REQUIRE(wait_until([&] { return high.entered.load(); }));
+    CHECK_EQ(high.observed_word, high.tag | k::kHandleWaitMask);
+    CHECK(!low.entered);
+    CHECK_EQ(priority(k::kPseudoCurrentThread), 44);
+    high.release = true;
+    join(high_handle);
+    join(low_handle);
+    CHECK_EQ(high.result, k::kOk);
+    CHECK_EQ(high.unlock_result, k::kOk);
+    CHECK_EQ(low.result, k::kOk);
+    CHECK_EQ(low.unlock_result, k::kOk);
+    CHECK_EQ(low.observed_word, low.tag);
+    uint32_t value = ~0u;
+    REQUIRE(nxrt::mem::atomic_load_u32(word, value));
+    CHECK_EQ(value, 0u);
+}
+
+NXTEST(mutex_handoff_rechecks_permissions_after_parking_and_wakes_with_the_fault) {
+    Scope scope;
+    GuestMain main;
+    REQUIRE(main.handle != 0);
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t word = nxrt::mem::alloc_kernel(page);
+    REQUIRE(word != 0);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        REQUIRE(nxrt::mem::atomic_store_u32(word, main.handle | k::kHandleWaitMask));
+        MutexWait waiter;
+        waiter.word = word;
+        waiter.owner = main.handle;
+        const uint32_t handle = start_mutex_waiter(waiter);
+        REQUIRE(wait_until([] { return queued("owned mutex", 1); }));
+        MutexWait remaining;
+        remaining.word = word;
+        remaining.owner = main.handle;
+        const uint32_t remaining_handle = start_mutex_waiter(remaining, 50);
+        REQUIRE(wait_until([] { return queued("owned mutex", 2); }));
+        if (mode == 2) REQUIRE(nxrt::mem::decommit(word, page));
+        else REQUIRE(nxrt::mem::protect(word, page, mode ? nxrt::mem::Prot::None : nxrt::mem::Prot::R));
+        CHECK_EQ(mutex_unlock(word), k::kInvalidMemoryState);
+        join(handle);
+        join(remaining_handle);
+        CHECK_EQ(waiter.result, k::kInvalidMemoryState);
+        CHECK_EQ(remaining.result, k::kInvalidState);
+        CHECK(!waiter.entered);
+        CHECK(queued("owned mutex", 0));
+        if (mode == 2) REQUIRE(nxrt::mem::commit(word, page));
+        else REQUIRE(nxrt::mem::protect(word, page, nxrt::mem::Prot::RW));
+    }
+}
+
+NXTEST(mutex_priority_donation_propagates_and_owner_exit_does_not_fake_a_word_release) {
+    Scope scope;
+    GuestMain main;
+    REQUIRE(main.handle != 0);
+    const uint64_t first = nxrt::mem::alloc_kernel(0x1000);
+    const uint64_t second = nxrt::mem::alloc_kernel(0x1000);
+    REQUIRE(first != 0 && second != 0);
+    REQUIRE(nxrt::mem::atomic_store_u32(first, main.handle | k::kHandleWaitMask));
+    MutexWait middle;
+    middle.word = first;
+    middle.owner = main.handle;
+    const uint32_t middle_handle = start_mutex_waiter(middle, 50);
+    REQUIRE(wait_until([] { return queued("owned mutex", 1); }));
+    REQUIRE(nxrt::mem::atomic_store_u32(second, middle_handle | k::kHandleWaitMask));
+    MutexWait best;
+    best.word = second;
+    best.owner = middle_handle;
+    const uint32_t best_handle = start_mutex_waiter(best, 30);
+    REQUIRE(wait_until([] { return queued("owned mutex", 2); }));
+    CHECK_EQ(priority(main.handle), 30);
+    CHECK_EQ(priority(middle_handle), 30);
+    CHECK_EQ(mutex_unlock(first), k::kOk);
+    REQUIRE(wait_until([&] { return middle.entered.load(); }));
+    CHECK_EQ(priority(main.handle), 44);
+    middle.release = true;
+    join(middle_handle);
+    join(best_handle);
+    CHECK_EQ(middle.result, k::kOk);
+    CHECK_EQ(middle.unlock_result, k::kOk);
+    CHECK_EQ(best.result, k::kInvalidState);
+    uint32_t value = 0;
+    REQUIRE(nxrt::mem::atomic_load_u32(second, value));
+    CHECK_EQ(value, middle_handle | k::kHandleWaitMask);
+    CHECK(queued("owned mutex", 0));
+}
+#endif
 
 NXTEST(event_endpoints_share_state_enforce_access_and_survive_peer_close) {
     Scope scope;

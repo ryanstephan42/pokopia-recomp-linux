@@ -3,6 +3,9 @@
 // Handler adapted from SuperMarioWonderRecomp (MIT); see svc_thread.cpp and THIRD_PARTY_NOTICES.md.
 #include "nxrt/kernel.h"
 #include "nxrt/svc.h"
+#ifndef _WIN32
+#include "kernel_internal.h"
+#endif
 
 namespace nxrt {
 namespace {
@@ -10,7 +13,10 @@ namespace {
 void svc_get_thread_priority(::Ctx* c) {       // w1 handle -> w1 priority
     auto t = kernel::handle_as<kernel::KThread>(static_cast<uint32_t>(c->x[1]));
     if (!t) return svc_ret(c, kernel::kInvalidHandle);
-    c->x[1] = static_cast<uint32_t>(t->prio);
+#ifndef _WIN32
+    std::lock_guard lock(kernel::detail::g_k);
+#endif
+    c->x[1] = static_cast<uint32_t>(t->effective_priority());
     svc_ret(c, kernel::kOk);
 }
 

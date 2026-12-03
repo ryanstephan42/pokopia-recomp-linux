@@ -99,6 +99,9 @@ struct KThread : KObject {
     uint64_t tp_block = 0;              // static TLS block (TPIDR_EL0 points here)
     uint64_t entry = 0, arg = 0, stack_top = 0;
     int prio = 44;                      // HOS priority 0 (highest) .. 63; applications use 28..59 (nn::os 0..31 = prio - 28)
+#ifndef _WIN32
+    std::atomic<int> inherited_prio{64}; // Guest mutex donation; native OS scheduling is unchanged.
+#endif
     int ideal_core = 0;                 // console core 0..2 the thread prefers (-1 none)
     uint64_t core_mask = 1;             // console cores the thread may run on (bit n = core n)
 #ifndef _WIN32
@@ -124,6 +127,14 @@ struct KThread : KObject {
     std::atomic<uint64_t> host_wake_generation{0};
 #endif
     std::weak_ptr<KThread> self;
+    int effective_priority() const {
+#ifndef _WIN32
+        const int inherited = inherited_prio.load(std::memory_order_relaxed);
+        return inherited < prio ? inherited : prio;
+#else
+        return prio;
+#endif
+    }
     ~KThread() override;                // releases native handle/state; never terminates a borrowed caller
     ObjType type() const override { return ObjType::Thread; }
     bool signaled() const override { return exited; }
@@ -201,7 +212,7 @@ void sleep_ns(int64_t ns);               // high-resolution sleep; <= 0 yields
 // ---- kernel-level synchronisation (the SVC semantics; kernel_sync.cpp) -------------------------------------------------------
 // ArbitrateLock / WaitProcessWideKeyAtomic / WaitForAddress ... operate on guest memory words. Exposed for tests and for HLE code.
 // Guest-word accesses below require stable accessible memory (RW for mutations);
-// these backends are NOT exposed as POSIX SVCs. Alignment alone is not an
+// these legacy backends are NOT directly exposed as POSIX SVCs. Alignment alone is not an
 // access check. is_mapped accepts R/RX pages and vm_query is independent metadata.
 // Exposure requires an authoritative committed-page/permission borrow excluding
 // unmap, decommit and protection changes for each short atomic/read/write phase.
@@ -209,8 +220,8 @@ void sleep_ns(int64_t ns);               // high-resolution sleep; <= 0 yields
 // re-borrow at handover/reacquisition, propagating access failure to the waiter.
 // Use kernel-lock -> memory-borrow ordering, with no reverse callback into kernel
 // synchronization. A borrow must not outlive its operation or pin pages for a wait.
-// Mutex owner-scoped queues/retained real handles are a separate unresolved gate;
-// the address-only queues cannot authenticate which caller may hand over a waiter.
+// The address-only queues below cannot authenticate which caller may hand over a
+// waiter. POSIX mutex SVCs instead use the checked owner-scoped private backend.
 uint32_t arbitrate_lock(uint32_t owner_handle, uint64_t addr, uint32_t tag);
 uint32_t arbitrate_unlock(uint64_t addr);
 uint32_t wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t timeout_ns);

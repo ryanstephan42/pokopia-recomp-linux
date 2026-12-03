@@ -7,6 +7,9 @@
 
 #include "nxrt/kernel.h"
 #include "nxrt/svc.h"
+#ifndef _WIN32
+#include "kernel_internal.h"
+#endif
 
 namespace nxrt {
 namespace {
@@ -68,6 +71,16 @@ void svc_create_event(::Ctx* c) {              // -> w1 write handle, w2 read ha
 void svc_cancel_synchronization(::Ctx* c) {
     svc_ret(c, cancel_synchronization(static_cast<uint32_t>(c->x[0])));
 }
+#ifndef _WIN32
+void svc_arbitrate_lock(::Ctx* c) {
+    svc_ret(c, detail::arbitrate_lock_user(static_cast<uint32_t>(c->x[0]), c->x[1],
+                                         static_cast<uint32_t>(c->x[2])));
+}
+
+void svc_arbitrate_unlock(::Ctx* c) {
+    svc_ret(c, detail::arbitrate_unlock_user(c->x[0]));
+}
+#endif
 }
 
 void svc_register_sync_group() {
@@ -76,14 +89,18 @@ void svc_register_sync_group() {
     svc_register(0x17, svc_reset_signal);
     svc_register(0x19, svc_cancel_synchronization);
     svc_register(0x45, svc_create_event);
-    // POSIX deliberately leaves 0x1A..0x1D and 0x34..0x35 unregistered.
+#ifndef _WIN32
+    svc_register(0x1A, svc_arbitrate_lock);
+    svc_register(0x1B, svc_arbitrate_unlock);
+#endif
+    // POSIX still leaves 0x1C..0x1D and 0x34..0x35 unregistered.
     // is_mapped accepts read-only pages; vm_query is independent guest metadata,
     // not the actual page permissions. Neither retains a mapping across an atomic.
     // Exposure needs permission-aware, short-lived memory borrows (never across a
     // park), including re-borrow on mutex handover and process-key signaling.
-    // Mutex queues also need owner-scoped waiters and retained non-pseudo thread
+    // Those legacy queues also need owner-scoped waiters and retained non-pseudo thread
     // handles, not just address matching. Horizon stores the caller's tag verbatim;
     // it resolves the owner when contending/reacquiring, not by authenticating tags.
-    // The Windows handlers remain in the thread group.
+    // Checked POSIX mutex SVCs use mutex_posix.cpp; Windows keeps its thread group.
 }
 }

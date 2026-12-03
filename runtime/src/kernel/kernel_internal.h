@@ -28,6 +28,13 @@ extern HostLock g_k;                     // the "kernel lock": wait queues and w
 // Blocks the calling thread on its own condition variable with g_k held until t.wake or the deadline (ns, < 0 = forever).
 bool block_on_wake(KThread& t, int64_t timeout_ns);
 void wake_thread(KThread& t, uint32_t result = 0);   // g_k held
+#ifndef _WIN32
+uint32_t arbitrate_lock_user(uint32_t owner, uint64_t address, uint32_t tag);
+uint32_t arbitrate_unlock_user(uint64_t address);
+void mutex_thread_exited_locked(KThread& thread);
+void mutex_reset_locked();
+void mutex_report_locked(std::string& report);
+#endif
 // The set_blocked_hook function when the calling thread is the one it names, else null (kernel_sync.cpp).
 void (*blocked_hook_here())();
 

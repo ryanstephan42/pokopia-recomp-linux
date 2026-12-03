@@ -595,6 +595,18 @@ bool copy_to_guest(uint64_t addr, const void* source, uint64_t size) {
     if (size) std::memcpy(pointer(addr), source, size);
     return true;
 }
+bool atomic_load_u32(uint64_t addr, uint32_t& value) {
+    std::lock_guard lock(g_mutex);
+    if ((addr & 3) || !accessible_locked(addr, sizeof(uint32_t), false)) return false;
+    value = __atomic_load_n(static_cast<const uint32_t*>(pointer(addr)), __ATOMIC_SEQ_CST);
+    return true;
+}
+bool atomic_store_u32(uint64_t addr, uint32_t value) {
+    std::lock_guard lock(g_mutex);
+    if ((addr & 3) || !accessible_locked(addr, sizeof(uint32_t), true)) return false;
+    __atomic_store_n(static_cast<uint32_t*>(pointer(addr)), value, __ATOMIC_SEQ_CST);
+    return true;
+}
 uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     if (!init()) return 0;
     std::lock_guard lock(g_mutex);
