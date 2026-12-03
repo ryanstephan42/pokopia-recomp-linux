@@ -595,9 +595,22 @@ descriptors. Allocation/publication failures are explicit. Retained-obs2
 native-bridge startup passes factory0 -> child300 -> child1 twice, with
 12/8/16 raw input bytes including wire padding, one child/copy handle as
 appropriate and virtual reservations16384/4096. The SDK maps the returned
-`0x84000` memory read-only. No other stpl method reaches dispatch before the
-private driver's explicit `nv::InitCheck` refusal from
-`streamplay::CreateIndividualDisplays`; no guest Result/Break is observed.
+`0x84000` memory read-only. The earlier run next stopped at the private driver's
+explicit `nv::InitCheck` refusal from `streamplay::CreateIndividualDisplays`.
+The checked outer host-VI adapter now accepts the explicit idle capacity1
+declaration and selector0 getter, borrowing the exact existing live VI/NVN
+window token. It requires current policy, initialized VI, retained-controller
+and real backend readiness; the getter also requires a live display/layer
+and prior declaration. Lifecycle changes invalidate that declaration. No
+console driver, guest window, allocation or ownership transfer is invented;
+generic `nv::InitCheck` remains refused.
+The combined retained-obs2 run actually passes both calls at201.018s, then
+stops on unsupported `acc:u0` command1 at201.885s: raw16, no PID, buffers,
+handles or input interfaces. The first-unsupported harness does not resume
+the guest; no guest Result/Break is observed. Independent retained-LVP
+host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
+The full ARM64 private target compiles/links and packages successfully.
+There are zero missing/new shader keys and no observed successful present.
 Initialization, connection events/state, work-buffer setters,
 streaming and every other child method remain refused. No input producer,
 controller/audio work, capture, codec, network or other service is activated.
