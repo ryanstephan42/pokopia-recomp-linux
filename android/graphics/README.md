@@ -179,9 +179,15 @@ The separate host `pokopia_vertex32_nvn_probe` uses `glslangValidator` on PATH
 (required only when building that target) to compile two owned GLSL
 fixtures. Its real NVN draw verifies distinct marker values in streams0..30,
 with geometry only in binding31, then checks magenta triangle and black
-background readback. The oracle disables asynchronous shader deferral so a
+background readback. The fragment fixture also consumes the real driver c0
+buffer (its point-size value and zero tail) and a bound64KiB uniform with distinct
+nonzero first/last words. Reflection must select the actual driver/uniform replay
+paths; green instead of magenta exposes missing/misbound/truncated constants.
+The oracle disables asynchronous shader deferral so a
 not-yet-compiled pipeline cannot masquerade as a vertex-data failure.
-It requires a software ICD exposing 32 native inputs. Synthetic SPIR-V is
+It requires a software ICD exposing32 native inputs and a full64KiB uniform range.
+Both backend generations passed actual uniform reads and pixel checks on the
+SDK software ICD. Synthetic SPIR-V is
 installed only into the test program object: this does not prove Maxwell
 translation, game shader-cache ingestion or a rendered game frame.
 The ordinary `pokopia_guest_nvn_probe` retains its smaller-device/SwiftShader
@@ -197,10 +203,11 @@ per-format sparse path does not establish those blanket guarantees.
 Unobservable console L2 capacity is not invented. ASTC support requires native
 ASTC or an initialized CPU transcoder with supported BC output; Android has
 no such CPU transcoder. Stencil8 requires sampled/attachment format support.
-The translated driver-constant path still uses a fixed 64 KiB uniform range;
+The translated driver-constant path still requires a fixed64KiB uniform range;
 a smaller Vulkan uniform range emits an explicit shader-path error, even
 though a clear/present proof can pass. None of these corrections opens the
-game graphics-boot gate.
+game graphics-boot gate. The owned host shader check does not establish phone
+execution, Maxwell translation or compatibility of actual game shaders.
 The host controls FIFO/Immediate presentation; the guest present-interval
 setter currently only stores metadata, so its maximum interval reports zero.
 

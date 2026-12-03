@@ -20,6 +20,9 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
                 limits.maxVertexInputAttributes, limits.maxVertexInputBindings);
     if (limits.maxVertexInputAttributes < 32 || limits.maxVertexInputBindings < 32)
         return fail("selected software ICD cannot execute the 32-slot vertex oracle");
+    std::printf("uniform oracle: native maxUniformBufferRange=%u; requires65536\n", limits.maxUniformBufferRange);
+    if (limits.maxUniformBufferRange < 65536)
+        return fail("selected software ICD cannot execute the full64KiB uniform/driver-constant shader path");
     struct Fixture {
         std::array<nvn::be::ShaderInfo, 2> shaders;
         std::string error;
@@ -32,7 +35,7 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
         f.shaders[1].spirv.assign(std::begin(magenta_frag), std::end(magenta_frag));
         for (size_t i = 0; i < f.shaders.size(); ++i) {
             auto& shader = f.shaders[i];
-            shader.hash = i ? "0000000000000033" : "0000000000000032";
+            shader.hash = i ? "0000000000000064" : "0000000000000032";
             if (!nvn::be::reflect_spirv(shader.spirv.data(), shader.spirv.size(), shader.refl, &f.error)) return f;
             shader.stage = shader.refl.stage;
         }
@@ -40,6 +43,10 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
         return f;
     }();
     if (!fixture.valid) return fail(fixture.error.c_str());
+    const auto& bindings = fixture.shaders[1].refl.bindings;
+    if (bindings.size() != 2 || bindings[0].nvn.source != nvn::be::NvnSource::DriverConstants ||
+        bindings[1].nvn.source != nvn::be::NvnSource::UniformBlock || bindings[1].nvn.index != 0)
+        return fail("owned uniform fixture did not reflect into the actual driver/uniform replay paths");
     auto& api = app.api;
     NVNprogram program{};
     if (!api.nvnProgramInitialize(&program, app.device.get())) return fail("synthetic program initialization failed");
@@ -52,6 +59,10 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
     host_program->linked = true;
     const float positions[] = {-.5f, -.5f, 0, .5f, -.5f, 0, 0, .5f, 0};
     const auto vertices = app.make_buffer(sizeof positions, positions);
+    std::vector<float> constants(65536 / sizeof(float), 0.0f);
+    constants.front() = 0.25f;
+    constants.back() = 0.75f;
+    const auto uniform = app.make_buffer(65536, constants.data());
     std::array<nvnapp::App::Buf, 31> markers{};
     for (size_t i = 0; i < markers.size(); ++i) {
         const float marker[] = {static_cast<float>(i + 1), 0, 0};
@@ -99,6 +110,7 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
         api.nvnCommandBufferBindVertexBuffer(cb, i, buffer.address, buffer.size);
     }
     api.nvnCommandBufferBindProgram(cb, &program, NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
+    api.nvnCommandBufferBindUniformBuffer(cb, NVN_SHADER_STAGE_FRAGMENT, 0, uniform.address, uniform.size);
     api.nvnCommandBufferDrawArrays(cb, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3);
     if (!app.end_and_submit(*command)) return fail("vertex oracle recording failed");
     std::vector<uint8_t> pixels;
@@ -114,8 +126,9 @@ bool check_vertex32(nvnapp::App& app, std::string* error) {
                 pixels[0], pixels[1], pixels[2]);
     if (pixels[center] != 255 || pixels[center + 1] != 0 || pixels[center + 2] != 255 ||
         pixels[0] != 0 || pixels[1] != 0 || pixels[2] != 0)
-        return fail("32-slot draw lost its location/binding31 geometry or background");
+        return fail("owned draw lost its32 vertex inputs, driver constants, full64KiB uniform data or background");
     std::puts("PASS: real NVN replay draws owned GLSL using all 32 vertex attributes/streams, including binding31");
+    std::puts("PASS: real shader reads actual driver c0 and first/last words of a full64KiB bound uniform");
     return true;
 }
 }  // namespace nxrt::android_gfx
