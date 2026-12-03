@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Checked opt-in adaptation of runtime/src/core/switch2.cpp's host NVN VI hooks.
+#include "host_vi.h"
+#include "nxrt/dispatch.h"
+#include "nxrt/extras.h"
+#include "nxrt/log.h"
+#include "nxrt/memory.h"
+#include "nxrt/module.h"
+#include "nxrt/nvn_backend.h"
+#include "nxrt/services_api.h"
+#include <array>
+#include <mutex>
+#include <utility>
+
+namespace nxrt::android_gfx {
+namespace {
+constexpr uint32_t failed = 0x272;  // Upstream VI OperationFailed.
+struct State {
+    std::mutex mutex;
+    HostViOptions options;
+    bool installed = false, initialized = false, display = false, layer = false;
+    alignas(16) std::array<uint8_t, 0x100> display_token{}, layer_token{}, window_token{};
+};
+State& state() {
+    static State value;
+    return value;
+}
+uint64_t token(const std::array<uint8_t, 0x100>& value) {
+    return reinterpret_cast<uint64_t>(value.data());
+}
+bool ready(State& s) {
+    return s.installed && s.options.controller_ready && s.options.controller_ready() && nvn::backend_can_present();
+}
+void result(Ctx* c, bool success, const char* operation) {
+    if (!success) NXLOG_E("android.vi", "%s refused: backend/controller, object or checked guest output unavailable", operation);
+    c->x[0] = success ? 0 : failed;
+}
+void initialize(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!ready(s)) trap("void nn::vi::Initialize requires live host NVN and retained controller", c->fn);
+    s.initialized = true;
+    c->x[0] = 0;
+}
+void finalize(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const bool success = s.installed && s.initialized && !s.display && !s.layer;
+    if (!success) trap("void nn::vi::Finalize requires closed host display and layer", c->fn);
+    s.initialized = false;
+    c->x[0] = 0;
+}
+void open_display(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const auto value = token(s.display_token);
+    const bool success = ready(s) && s.initialized && !s.display &&
+        mem::copy_to_guest(c->x[0], &value, sizeof value);
+    if (success) s.display = true;
+    result(c, success, "OpenDefaultDisplay");
+}
+void close_display(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const bool success = s.installed && s.initialized && s.display && !s.layer &&
+        c->x[0] == token(s.display_token);
+    if (success) s.display = false;
+    result(c, success, "CloseDisplay");
+}
+void create_layer(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const auto value = token(s.layer_token);
+    const bool success = ready(s) && s.initialized && s.display && !s.layer &&
+        c->x[1] == token(s.display_token) && mem::copy_to_guest(c->x[0], &value, sizeof value);
+    if (success) s.layer = true;
+    result(c, success, "CreateLayer");
+}
+void destroy_layer(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const bool success = s.installed && s.initialized && s.layer && c->x[0] == token(s.layer_token);
+    if (success) s.layer = false;
+    result(c, success, "DestroyLayer");
+}
+void native_window(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const auto value = token(s.window_token);
+    const bool success = ready(s) && s.initialized && s.layer &&
+        c->x[1] == token(s.layer_token) && mem::copy_to_guest(c->x[0], &value, sizeof value);
+    result(c, success, "GetNativeWindow");
+}
+void display_vrr(Ctx* c) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    // No Android VRR provider: only the explicit disabled request is supported.
+    result(c, ready(s) && s.initialized && s.display && c->x[0] == token(s.display_token) &&
+           c->x[1] == 0, "SetDisplayVrrCapability");
+}
+void luminance(Ctx* c, bool extended) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const bool success = ready(s) && s.initialized && s.layer && c->x[0] == token(s.layer_token);
+    if (success) extras::hdr_note_layer_luminance(extended, static_cast<uint16_t>(c->x[1]), static_cast<uint16_t>(c->x[2]));
+    result(c, success, "SetLayerLuminanceMetadata");
+}
+void extended_luminance(Ctx* c) { luminance(c, true); }
+void standard_luminance(Ctx* c) { luminance(c, false); }
+
+void display_vsync(Ctx* c) {
+    NXLOG_E("android.vi", "GetDisplayVsyncEvent refused: SDK SystemEvent layout/attachment not verified");
+    c->x[0] = failed;
+}
+}
+
+bool install_host_vi_adapter(HostViOptions options, std::string& error) {
+    error.clear();
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (s.installed || !options.controller_ready) {
+        error = "host VI requires one lifetime owner and retained-controller readiness";
+        NXLOG_E("android.vi", "%s", error.c_str());
+        return false;
+    }
+    s.options = std::move(options);
+    s.installed = true;
+    struct { const char* name; HleFn function; } const hooks[] = {
+        {"_ZN2nn2vi10InitializeEv", initialize},
+        {"_ZN2nn2vi8FinalizeEv", finalize},
+        {"_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE", open_display},
+        {"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE", close_display},
+        {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE", create_layer},
+        {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE", destroy_layer},
+        {"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", native_window},
+        {"_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", display_vrr},
+        {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", display_vsync},
+        {"_ZN2nn2vi52SetLayerNextHdrExtendedContentLuminanceRangeMetadataEPNS0_5LayerEtt", extended_luminance},
+        {"_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", standard_luminance},
+    };
+    for (const auto& hook : hooks) {
+        hle_register(hook.name, hook.function);
+        module_override_symbol(hook.name);
+    }
+    NXLOG_I("android.vi", "explicit upstream host-NVN VI adapter installed; no guest gsv/nvdrv emulation");
+    return true;
+}
+
+void revoke_host_vi_adapter() {
+    auto& s = state();
+    {
+        std::lock_guard lock(s.mutex);
+        s.installed = s.initialized = s.display = s.layer = false;
+        s.options = {};
+    }
+    services::viapi::reset_display_vsync();
+}
+}

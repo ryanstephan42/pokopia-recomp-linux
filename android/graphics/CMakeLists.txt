@@ -28,6 +28,7 @@ add_library(nxrt_android_graphics STATIC
   slice.cpp
   "${runtime}/src/diag/ftrace.cpp"
   "${runtime}/src/diag/gauge.cpp"
+  "${runtime}/src/services/display_vsync.cpp"
   "${runtime}/src/gfx/vk_device.cpp"
   "${runtime}/src/gfx/fragment_ordering.cpp"
   "${runtime}/src/gfx/vk_renderer.cpp"
@@ -51,6 +52,7 @@ endif()
 file(GLOB nvn_sources CONFIGURE_DEPENDS "${runtime}/src/gfx/nvn/*.cpp")
 list(FILTER nvn_sources EXCLUDE REGEX "nvn_(gpu_stub|mask_clear|present_pass)[.]cpp$")
 add_library(nxrt_android_nvn STATIC EXCLUDE_FROM_ALL ${nvn_sources}
+  host_vi.cpp
   write_watch_unavailable.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../../tools/tiling/src/tegra_tiling.cpp"
   "${runtime}/src/gfx/gfx_tuning.cpp"
@@ -168,4 +170,10 @@ else()
   target_compile_definitions(pokopia_nvn_subgroup_tests PRIVATE NXRT_TEST_ASSET_FREE NXRT_SUBGROUP_DEVICE_TEST)
   target_link_libraries(pokopia_nvn_subgroup_tests PRIVATE nxrt_android_nvn)
   add_test(NAME android_nvn_subgroup_admission COMMAND pokopia_nvn_subgroup_tests)
+  add_executable(pokopia_host_vi_tests "${runtime}/tests/test_main.cpp" host_vi_tests.cpp)
+  target_include_directories(pokopia_host_vi_tests PRIVATE "${runtime}/tests" "${runtime}/tests/gfx"
+    "${runtime}/src/gfx/nvn")
+  target_compile_definitions(pokopia_host_vi_tests PRIVATE NXRT_TEST_ASSET_FREE)
+  target_link_libraries(pokopia_host_vi_tests PRIVATE nxrt_android_nvn)
+  add_test(NAME android_host_vi_adapter COMMAND pokopia_host_vi_tests)
 endif()

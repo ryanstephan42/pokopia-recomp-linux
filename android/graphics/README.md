@@ -145,6 +145,35 @@ they are not UI-thread operations. Surface loss can recover on the same Device;
 actual device loss or failed submission stays fatal and requires full teardown.
 No guest shader/gameplay continuation is established by the owned clear fixture.
 
+### Explicit host VI integration
+
+`nxrt_android_nvn` also provides `host_vi.h`, an opt-in checked adaptation of
+the upstream `core/switch2.cpp` host-NVN display/layer/window hooks. Nothing
+installs it automatically. Before module linking, an embedding may call
+`install_host_vi_adapter({controller_ready}, error)` once. The callback must
+be a bounded, thread-safe readiness query for the current retained controller
+and surface generation; it must not reenter this adapter. Each presentation
+operation also requires the production `nvn::backend_can_present()`.
+Void `Initialize`/`Finalize` failures trap rather than returning an ignored
+`nn::Result`; result-bearing calls log and return VI `OperationFailed`.
+
+The adapter exposes one opaque host display/layer/window, checks object
+lifetimes and copies outputs only into managed writable guest memory.
+These tokens do not implement console driver objects or GSV/NVDRV services;
+NVN continues to use its actual host window. VRR enable requests are refused.
+Quiesce guest callers and call `revoke_host_vi_adapter()` before tearing down
+Device/memory or destroying the callback's owner. Retained HLE thunks then
+refuse calls without retaining that owner.
+
+`GetDisplayVsyncEvent` deliberately refuses SDK event attachment until its
+actual SDK layout and attachment ABI are verified; the adapter never guesses
+that layout or offers a configuration bypass. The shared upstream managed
+60 Hz service event has a real timer,
+readable handles and reset isolation, but is not physical display-vblank or
+game-frame evidence. `pokopia_host_vi_tests` covers the gates, checked token
+outputs and bounded managed-event waits; its real retained-backend case requires
+an explicit software Vulkan ICD and owned empty shader cache.
+
 ### Translated shader subgroup admission
 
 The existing production cache path remains `[nvn] shader_cache` /
