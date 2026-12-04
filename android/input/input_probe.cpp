@@ -143,12 +143,15 @@ int main() {
     services::hid_sample_once();
     require(read<uint32_t>(p1) == 1, "guest ID filter re-enables connected FullKey");
     nxrt::config_set("am", "operation_mode", "handheld");
+    services::profile_reload();
+    require(!services::profile().docked, "handheld sampling profile is active for the no-phantom assertion");
     call(server, 100, 3);  // Permit FullKey and Handheld so filters cannot hide a phantom pad.
     call(server, 102, 0, 0, {0, 1, 2, 3, 4, 5, 6, 7, 0x20});
     services::hid_sample_once();
     require(read<uint32_t>(p1) == 1 && read<uint32_t>(p1 + 8 * 0x5000) == 0,
             "handheld declaration/mode cannot duplicate external FullKey as handheld");
     nxrt::config_set("am", "operation_mode", "docked");
+    services::profile_reload();
     call(server, 100, 1);
     call(server, 102, 0, 0, {0, 1, 2, 3, 4, 5, 6, 7});
     call(server, 104);
