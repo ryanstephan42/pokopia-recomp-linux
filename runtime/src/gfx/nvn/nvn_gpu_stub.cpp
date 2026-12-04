@@ -35,6 +35,8 @@ void destroy_pool_gpu(PoolGpu*) {}
 void release_texture_gpu(Texture*) {}
 void prefetch_pool(MemoryPool*) {}
 void prewarm_program_shaders(const ShaderInfo* const*) {}
+bool diagnostic_device_shader_refused(const ShaderInfo*, std::string& error) { error.clear(); return false; }
+uint64_t diagnostic_device_shader_refusal_count() { return 0; }
 void program_bound(const ShaderInfo* const*) {}
 void mark_texture_cpu_dirty(Texture*) {}
 void texture_bound(Texture*) {}

@@ -703,7 +703,7 @@ from the existing authorized corpus and1 control-divergent key stay withheld.
 Only the79 SPVs plus replacement results/width marker are transferred;
 the retained baseline is independently hash-checked, app-privately copied,
 overlaid and verified as an exact3817-key/3819-file successor before switching.
-Rollback baseline bytes are preserved. Actual missing lookups are now213,
+Rollback baseline bytes are preserved. That run's missing lookups are213,
 with zero provisioned keys missing. Four partial compute modules are expected
 subgroup refusals on measured emulator profiles; no such admission rejection
 is reached here, and cache lookup is not shader execution proof.
@@ -711,6 +711,52 @@ Next actual failure is FullKey-only HID203/raw8 returning `0x4201`, followed
 by retained guest termination/Break, independently of the shader gaps.
 No filesystem/file/directory command or game Commit/write is observed.
 No new assets, capture or successful present is claimed.
+
+Subsequent coherent logical-vibration/Switch2 HID imports retain upstream
+200-206/214 state and a real203 active-list object, with no physical sink
+output under the persistent FullKey policy. Focused real-HIPC checks and
+ARM64 packaging pass. Actual200/203/child0 and repeated214 calls succeed;
+211 and the newly admitted pure Jcms/Nmouse methods remain fixture-only
+evidence, not observed consumer calls. Pointer initialization/device lists
+remain refused.
+
+The next **strict** same-root/cache run reaches the first successful Vulkan
+WSI presentation (observed counter at least1):3pipelines,2recorded draws,
+1dispatch,17submits and4backend present attempts. At237.429s a translated
+compute module is refused before creation because the measured emulator
+cannot select its declared subgroup width64. The shader owner confirms it
+is one of the four expected partial-cache profile refusals; this is not a
+guest Abort, HID failure or regression. Missing keys increase to1791,
+with0provisioned keys missing; the newly observed1578 are selected separately
+against the existing authorized corpus. One save-filesystem GetEntryType
+query returns PathNotFound; no game write/Commit is observed. No capture,
+visible-game imagery, gameplay or phone execution is established.
+
+The explicitly selected emulator diagnostic then runs on that same root/cache
+until the unchanged300s bootstrap deadline, with no new runtime/IPC/guest
+error attributed:31unique hardware-refused shaders,1791missing keys,
+0provisioned missing,8pipelines,874recorded draws,1dispatch,3185submits,
+290backend attempts and289observed WSI successes. No capture or visual
+correctness claim follows from skipped programs. Graphics skips are0;
+compute skips are unmeasured in that run because upstream's no-compute-stage
+return did not count them. The coupled `dispatches_skipped` counter and
+masked-stage refusal guards now pass focused real asset-free NVN replay,
+with exactly one refused draw/dispatch skipped and no work submitted for
+either. Strict host module admission still creates zero refused modules.
+No second guest run was used to repeat this count proof.
+
+The separately selected1578-key obs4-r2 delta is now independently provisioned
+while the app is stopped, without guest entry or save opening. It transfers
+only1580payload files/149,785,980bytes, replaces metadata, verifies the exact
+5395-module/5397-file successor and preserves the obs3 rollback baseline.
+Prior212absent/1control-divergent keys remain unresolved. Corrected immutable
+metadata reports50new subgroup-dependent modules and59overlapping known
+SwiftShader device-contract cases;367formatless-image modules are binding-
+conditional, not declaration refusals under Vulkan1.3/format_feature_flags2.
+This is provisioning/static evidence only, not new GPU execution.
+
+### Earlier retained streamplay observation
+
 Independent retained-LVP
 host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
 The full ARM64 private target compiles/links and packages successfully.

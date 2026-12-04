@@ -10,5 +10,5 @@ uint32_t required_shader_subgroup_size(const gfx::DeviceLimitsExt& limits, uint3
                                       VkShaderStageFlagBits stage);
 // Conservative preflight, not full SPIR-V validation or a translation proof.
 bool validate_shader_subgroups(std::span<const uint32_t> words, const gfx::DeviceLimitsExt& limits,
-                              uint32_t width, bool strict, std::string& error);
+                              uint32_t width, bool strict, std::string& error, bool* device_refusal = nullptr);
 }

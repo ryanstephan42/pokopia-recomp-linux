@@ -29,8 +29,9 @@ uint32_t required_shader_subgroup_size(const gfx::DeviceLimitsExt& limits, uint3
 }
 
 bool validate_shader_subgroups(std::span<const uint32_t> words, const gfx::DeviceLimitsExt& limits,
-                              uint32_t width, bool strict, std::string& error) {
+                              uint32_t width, bool strict, std::string& error, bool* device_refusal) {
     error.clear();
+    if (device_refusal) *device_refusal = false;
     if (!strict) return true;  // Preserve the unspecialized PC renderer's existing policy.
     if (words.size() < 5 || words[0] != 0x07230203u)
         return refuse(error, "invalid SPIR-V header for subgroup admission");
@@ -81,15 +82,23 @@ bool validate_shader_subgroups(std::span<const uint32_t> words, const gfx::Devic
         at += count;
     }
     if (unsupported) return refuse(error, "unadmitted subgroup extension capability");
-    if (operations & ~limits.subgroup_ops)
-        return refuse(error, "shader subgroup operations unavailable on the device");
-    if (!dependent) return true;
-    if (width != 32 && width != 64)
+    if (dependent && width != 32 && width != 64)
         return refuse(error, "subgroup shader requires explicit cache subgroup_size.txt (32 or 64)");
-    if (entries != 1 || !stage || !(limits.subgroup_stages & stage))
+    if (dependent && (entries != 1 || !stage))
         return refuse(error, "subgroup operations unavailable for this shader stage");
-    if (limits.subgroup_size != width && !required_shader_subgroup_size(limits, width, stage))
+    if (operations & ~limits.subgroup_ops) {
+        if (device_refusal) *device_refusal = true;
+        return refuse(error, "shader subgroup operations unavailable on the device");
+    }
+    if (!dependent) return true;
+    if (!(limits.subgroup_stages & stage)) {
+        if (device_refusal) *device_refusal = true;
+        return refuse(error, "subgroup operations unavailable for this shader stage");
+    }
+    if (limits.subgroup_size != width && !required_shader_subgroup_size(limits, width, stage)) {
+        if (device_refusal) *device_refusal = true;
         return refuse(error, "translated subgroup width cannot be selected for this shader stage");
+    }
     return true;
 }
 }

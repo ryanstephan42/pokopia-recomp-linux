@@ -50,6 +50,9 @@ void release_texture_gpu(Texture* t);
 void prefetch_pool(MemoryPool* p);
 // A program got its shaders: queue the recorded pipelines that use exactly these shaders (nvn_prewarm.cpp). A no-op without a back end.
 void prewarm_program_shaders(const ShaderInfo* const stages[6]);
+// Emulator-only opt-in: hardware-refused stages remain unlinked, never substituted or created.
+bool diagnostic_device_shader_refused(const ShaderInfo* shader, std::string& error);
+uint64_t diagnostic_device_shader_refusal_count();
 // A command buffer was recorded with this program bound (nvn_gpl.cpp): the shader parts of its pipelines are compiled first. Any thread.
 void program_bound(const ShaderInfo* const stages[6]);
 // The CPU wrote texture memory (nvnMemoryPoolFlushMappedRange, nvnTextureWriteTexels ...): upload again before the next use.

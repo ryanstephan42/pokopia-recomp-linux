@@ -1246,6 +1246,8 @@ BackendStats backend_stats() {
     s.bc7_transcodes = c.bc7_transcodes; s.textures_failed = c.textures_failed; s.pools_imported = c.pools_imported;
     s.unresolved_addresses = c.unresolved_addresses; s.missing_handles = be::handles_missing(); s.unsupported_ops = c.unsupported_ops;
     s.submit_replay_ns = c.submit_replay_ns;
+    s.device_refused_shaders = be::gpu::diagnostic_device_shader_refusal_count();
+    s.dispatches_skipped = c.dispatches_skipped;
     return s;
 }
 

@@ -7,7 +7,8 @@ namespace nxrt::gfx {
 
 // Capability/mode preflight, not a replacement for full SPIR-V validation.
 // Attachment ordering must never satisfy a native image/SSBO interlock request.
-bool validate_spirv_interlock(std::span<const uint32_t> words, const DeviceFeatures& features, std::string& error);
+bool validate_spirv_interlock(std::span<const uint32_t> words, const DeviceFeatures& features, std::string& error,
+                             bool* device_refusal = nullptr);
 
 // Admits an already-lowered, single-sample, single-color input-attachment shader.
 // Only set 0/binding 0/input index 0 is admitted; no UBOs, SSBOs, other images,

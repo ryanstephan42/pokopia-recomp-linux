@@ -236,6 +236,21 @@ share this selection. Unsupported legacy/partitioned subgroup extensions
 refuse explicitly rather than assuming ordinary ballot support.
 The unmarked PC renderer retains its upstream best-effort32 policy.
 
+`[nvn] emulator_diagnostic_unlinked_shaders` defaults to `false`. An explicit
+opt-in is honored only on Android with `ro.kernel.qemu=1`, never on a host or
+phone. Hardware subgroup/interlock admission refusals then log once per key
+as **EMULATOR DIAGNOSTIC**, leave the program unlinked and use the existing
+unlinked draw/dispatch skip path. `BackendStats.device_refused_shaders` counts
+these unique keys separately from missing-cache lookups; skipped operations
+still contribute to the existing skip counters. No refused module is created,
+no shader substituted and no width/feature declaration changed. Invalid
+instructions, missing provenance and other runtime errors retain strict
+handling. This mode is for finding later startup boundaries, not visual or
+correctness evidence; strict mode is required for phone/correctness claims.
+Hardware-refused programs expose no usable stage, including when stage masks
+combine separately bound programs. `dispatches_skipped` now counts the
+upstream no-compute-stage return; it cannot reconstruct older uncounted runs.
+
 The loader and admission tests use owned instruction fixtures and temporary
 empty caches, not game shaders:
 

@@ -2,6 +2,7 @@
 #include "nvn_subgroup.h"
 #include "nvn_shaders.h"
 #include "nxrt/config.h"
+#include "nxrt/fragment_ordering.h"
 #include "test_framework.h"
 #include <chrono>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #ifdef NXRT_SUBGROUP_DEVICE_TEST
 #include "nvn_app.h"
 #include "nvn_pipeline.h"
+#include "nvn_gpu.h"
 #include "subgroup_refusal.comp.h"
 #endif
 
@@ -155,6 +157,31 @@ NXTEST(production_cache_reads_explicit_specialization_and_refuses_invalid_sideca
     CHECK(!mixed.open(fixture.root.string()));
 }
 
+NXTEST(diagnostic_device_refusals_do_not_hide_invalid_shaders_or_missing_provenance) {
+    auto limits = fixed64();
+    std::string error;
+    bool hardware = false;
+    CHECK(!validate_shader_subgroups(ballot_shader(5), limits, 32, true, error, &hardware) && hardware);
+    CHECK(!validate_shader_subgroups(ballot_shader(0), limits, 64, true, error, &hardware) && hardware);
+    limits.subgroup_ops = 0;
+    CHECK(!validate_shader_subgroups(ballot_shader(5), limits, 64, true, error, &hardware) && hardware);
+    CHECK(!validate_shader_subgroups(ballot_shader(5), limits, 0, true, error, &hardware) && !hardware);
+    auto malformed = ballot_shader(5);
+    malformed.pop_back();
+    CHECK(!validate_shader_subgroups(malformed, limits, 64, true, error, &hardware) && !hardware);
+    malformed = ballot_shader(5);
+    malformed.insert(malformed.end(), {(2u << 16) | 17, 5297});
+    CHECK(!validate_shader_subgroups(malformed, limits, 64, true, error, &hardware) && !hardware);
+    CHECK(validate_shader_subgroups(ballot_shader(5), fixed64(), 64, true, error, &hardware) && !hardware);
+
+    // Admission-only interlock fixture: an unavailable feature must not mask a later malformed instruction.
+    std::vector<uint32_t> interlock{0x07230203, 0x00010300, 0, 8, 0,
+        (2u << 16) | 17, 5378, (3u << 16) | 16, 1, 5366, (1u << 16) | 5364, (1u << 16) | 5365};
+    CHECK(!gfx::validate_spirv_interlock(interlock, gfx::DeviceFeatures{}, error, &hardware) && hardware);
+    interlock.push_back(0xffff0000);
+    CHECK(!gfx::validate_spirv_interlock(interlock, gfx::DeviceFeatures{}, error, &hardware) && !hardware);
+}
+
 #ifdef NXRT_SUBGROUP_DEVICE_TEST
 namespace {
 PFN_vkCreateShaderModule real_create_module = nullptr;
@@ -183,6 +210,12 @@ NXTEST(production_renderer_refuses_incompatible_specialization_before_vulkan_mod
     ShaderInfo shader;
     shader.hash = "owned-subgroup-refusal";
     shader.spirv.assign(std::begin(subgroup_refusal_comp), std::end(subgroup_refusal_comp));
+    const auto policy = config_get_str("nvn", "emulator_diagnostic_unlinked_shaders", "false");
+    config_set("nvn", "emulator_diagnostic_unlinked_shaders", "true");
+    std::string diagnostic_error;
+    CHECK(!gpu::diagnostic_device_shader_refused(&shader, diagnostic_error));  // Host opt-in cannot enable emulator policy.
+    CHECK(gpu::diagnostic_device_shader_refusal_count() == 0);
+    config_set("nvn", "emulator_diagnostic_unlinked_shaders", policy.c_str());
     real_create_module = vkCreateShaderModule;
     module_calls = 0;
     vkCreateShaderModule = observe_module;
@@ -190,6 +223,26 @@ NXTEST(production_renderer_refuses_incompatible_specialization_before_vulkan_mod
     vkCreateShaderModule = real_create_module;
     CHECK(module == VK_NULL_HANDLE);
     CHECK(module_calls == 0);
+    auto program = std::make_unique<NVNprogram>();
+    REQUIRE(app.api.nvnProgramInitialize(program.get(), app.device.get()));
+    auto* state = host_of<Program>(program.get());
+    REQUIRE(state);
+    state->device_refused = true;
+    state->stage[5] = &shader;  // A stale stage must not bypass the masked refusal guard.
+    auto command = app.make_cmdbuf();
+    REQUIRE(command);
+    const auto before = nvn::backend_stats();
+    app.api.nvnCommandBufferBeginRecording(command->obj.get());
+    app.api.nvnCommandBufferBindProgram(command->obj.get(), program.get(), (1 << 0) | (1 << 1) | (1 << 5));
+    app.api.nvnCommandBufferDrawArrays(command->obj.get(), NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3);
+    app.api.nvnCommandBufferDispatchCompute(command->obj.get(), 1, 1, 1);
+    REQUIRE(app.end_and_submit(*command));
+    app.finish();
+    const auto after = nvn::backend_stats();
+    CHECK(after.draws == before.draws && after.dispatches == before.dispatches);
+    CHECK(after.draws_skipped == before.draws_skipped + 1);
+    CHECK(after.dispatches_skipped == before.dispatches_skipped + 1);
+    app.api.nvnProgramFinalize(program.get());
     CHECK(app.validation().errors == 0 && app.validation().warnings == 0);
     app.shutdown();
 }

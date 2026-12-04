@@ -34,14 +34,17 @@ int capability_scope(uint32_t value) {
 }
 }  // namespace
 
-bool validate_spirv_interlock(std::span<const uint32_t> words, const DeviceFeatures& features, std::string& error) {
+bool validate_spirv_interlock(std::span<const uint32_t> words, const DeviceFeatures& features, std::string& error,
+                             bool* device_refusal) {
     error.clear();
+    if (device_refusal) *device_refusal = false;
     const std::array enabled{features.fragment_shader_interlock, features.fragment_shader_sample_interlock,
                              features.fragment_shader_shading_rate_interlock};
     constexpr std::array names{"pixel fragment interlock unavailable", "sample fragment interlock unavailable",
                                "shading-rate fragment interlock unavailable"};
     std::array<bool, 3> capabilities{}, modes{};
     bool region = false;
+    int unavailable = -1;
     if (!instructions(words, error, [&](uint32_t op, std::span<const uint32_t> ins) {
         int scope = -1;
         if (op == 17) {  // OpCapability
@@ -61,14 +64,20 @@ bool validate_spirv_interlock(std::span<const uint32_t> words, const DeviceFeatu
         } else if (op == 22 && ins.size() < 3) {
             return refuse(error, "invalid OpTypeFloat");
         }
-        return scope < 0 || enabled[scope] || refuse(error, names[scope]);
+        if (scope >= 0 && !enabled[scope] && unavailable < 0) unavailable = scope;
+        return true;
     })) return false;
     bool has_mode = false;
     for (size_t i = 0; i < modes.size(); ++i) {
         if (modes[i] && !capabilities[i]) return refuse(error, "interlock execution mode lacks its capability");
         has_mode |= modes[i];
     }
-    return !region || has_mode || refuse(error, "interlock region lacks an execution mode");
+    if (region && !has_mode) return refuse(error, "interlock region lacks an execution mode");
+    if (unavailable >= 0) {
+        if (device_refusal) *device_refusal = true;
+        return refuse(error, names[unavailable]);
+    }
+    return true;
 }
 
 bool configure_ordered_color_attachment(std::span<const uint32_t> fragment, const DeviceFeatures& features,

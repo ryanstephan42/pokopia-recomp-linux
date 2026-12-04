@@ -80,6 +80,8 @@ struct BackendStats {
     uint64_t textures_created = 0, texture_uploads = 0, texture_upload_bytes = 0, bc7_transcodes = 0, textures_failed = 0;
     uint64_t pools_imported = 0, unresolved_addresses = 0, missing_handles = 0, unsupported_ops = 0;
     uint64_t submit_replay_ns = 0;
+    uint64_t device_refused_shaders = 0;  // unique keys left unlinked by emulator diagnostic policy, not cache misses
+    uint64_t dispatches_skipped = 0;      // no usable compute stage, including diagnostic device refusal
 };
 BackendStats backend_stats();
 // Operations that were skipped because they are not implemented, with how often (for the log and docs/S4d.md).

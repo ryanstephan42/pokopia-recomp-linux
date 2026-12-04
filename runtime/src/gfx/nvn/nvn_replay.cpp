@@ -51,6 +51,7 @@ enum Stage { kVertex = 0, kFragment = 1, kGeometry = 2, kTessCtl = 3, kTessEval 
 
 struct GState {
     const ShaderInfo* stage[6] = {};
+    bool device_refused[6] = {};
     struct Bind { uint64_t addr = 0, size = 0; };
     Bind vtx[kVertexSlots], ubo[6][16], ssbo[6][16], xfb[4];
     uint64_t tex[6][64] = {};
@@ -2175,6 +2176,8 @@ const ShaderInfo* passthrough_tcs_for(const ShaderInfo* vs, const ShaderInfo* te
 const ShaderInfo* tcs_now() { return S.stage[kTessCtl] ? S.stage[kTessCtl] : g_gen_tcs; }
 
 bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* topo_out) {
+    for (int stage = 0; stage < kCompute; ++stage)
+        if (S.device_refused[stage]) return false;
     const ShaderInfo* vs = S.stage[kVertex];
     if (!vs) { log_once("draw-no-vs", "draw without a vertex shader skipped"); return false; }
     if (!S.render_enable) return false;
@@ -2806,7 +2809,10 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     const ShaderInfo* cs = S.stage[kCompute];
     TRACE("dispatch %u %u %u indirect %llx cs %s%s%s", x, y, z, static_cast<unsigned long long>(indirect), cs ? cs->hash.c_str() : "-",
           !cs && !g_cs_missing.empty() ? " missing " : "", !cs ? g_cs_missing.c_str() : "");
-    if (!cs) return;
+    if (!cs || S.device_refused[kCompute]) {
+        counters().dispatches_skipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     const ShaderInfo* stages[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, cs};
     const ProgLayout* pl = prog_layout(stages);
     if (!pl) return;
@@ -3181,8 +3187,12 @@ void do_write_memory(uint64_t gpu_addr, const void* data, uint32_t size) {
 
 // ---- the interpreter ----------------------------------------------------------------------------------------------------------
 void apply_bind_program(const P_BindProgram& p) {
-    for (int st = 0; st < 6; ++st)
-        if (p.stages & (1u << st)) S.stage[st] = p.program ? p.program->stage[st] : nullptr;
+    for (int st = 0; st < 6; ++st) {
+        if (p.stages & (1u << st)) {
+            S.stage[st] = p.program ? p.program->stage[st] : nullptr;
+            S.device_refused[st] = p.program && p.program->device_refused;
+        }
+    }
     if (g_trace && (p.stages & (1u << kCompute))) {
         g_cs_missing = (p.program && !p.program->stage[kCompute]) ? std::string(p.program->missing) : std::string();
         if (!g_cs_missing.empty()) TRACE("bind program: compute block(s) %s not in the shader cache", g_cs_missing.c_str());

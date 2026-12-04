@@ -13,6 +13,10 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <set>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 #include "nxrt/config.h"
 #include "nxrt/ftrace.h"
@@ -48,6 +52,8 @@ std::unordered_map<const ShaderInfo*, VkShaderModule> g_modules;
 std::mutex g_module_id_mu;
 std::unordered_map<VkShaderModule, uint64_t> g_module_ids;   // every module create_module made: the hash of its words (module_content_id)
 std::atomic<uint64_t> g_built_at_draw{0};                    // whole pipelines built by the render thread at a draw
+std::set<std::string> g_device_refused_shaders;
+std::atomic<uint64_t> g_device_refused_count{0};
 std::atomic<bool> g_cache_dirty{false};
 std::atomic<uint32_t> g_new_since_save{0};      // pipelines and parts created since the cache file was last written
 bool g_cache_big = false;                       // the file loaded at start was large (a shader preparation made it): rewritten rarely, see pipeline_cache_dirty
@@ -153,6 +159,35 @@ void save_cache() {
 }
 
 }  // namespace
+
+bool diagnostic_device_shader_refused(const ShaderInfo* shader, std::string& error) {
+    error.clear();
+#ifdef __ANDROID__
+    if (!active() || !shader || !config_get_bool("nvn", "emulator_diagnostic_unlinked_shaders", false)) return false;
+    char qemu[PROP_VALUE_MAX]{};
+    if (__system_property_get("ro.kernel.qemu", qemu) <= 0 || std::strcmp(qemu, "1") != 0) return false;
+    bool device_refusal = false;
+    if (validate_shader_subgroups(shader->spirv, device().limits_ext(), shader_cache().subgroup_size(), true,
+                                  error, &device_refusal)) {
+        if (gfx::validate_spirv_interlock(shader->spirv, device().features(), error, &device_refusal)) return false;
+    }
+    if (!device_refusal) return false;
+    std::lock_guard<std::recursive_mutex> lock(g_module_mu);
+    if (g_device_refused_shaders.insert(shader->hash).second) {
+        g_device_refused_count.fetch_add(1, std::memory_order_relaxed);
+        NXLOG_W(kTag, "EMULATOR DIAGNOSTIC: device-refused shader %s: %s; program not linked; no module or substitute",
+                shader->hash.c_str(), error.c_str());
+    }
+    return true;
+#else
+    (void)shader;
+    return false;
+#endif
+}
+
+uint64_t diagnostic_device_shader_refusal_count() {
+    return g_device_refused_count.load(std::memory_order_relaxed);
+}
 
 // A cache of hundreds of MB (the shader preparation's) is rewritten only after thousands of new pipelines: the new ones are few next to it and
 // the write takes seconds. The ordinary small cache is written whenever something new appeared, as before.
@@ -902,6 +937,11 @@ void pipeline_shutdown() {
     VkDevice d = vkdev();
     prewarm_shutdown();
     gpl_stop();
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_module_mu);
+        g_device_refused_shaders.clear();
+        g_device_refused_count.store(0, std::memory_order_relaxed);
+    }
     if (!g_cache_big || g_new_since_save.load() >= 300) save_cache();
     for (auto& [h, bucket] : g_gfx)
         for (auto& e : bucket) {
