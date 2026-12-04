@@ -1184,6 +1184,8 @@ public:
                 case 106:  // AcquireNpadStyleSetUpdateEventHandle
                 case 108:  // GetPlayerLedPattern (virtual player-assignment metadata)
                 case 109:  // ActivateNpadWithRevision
+                case 128:  // SetNpadHandheldActivationMode (retained policy, not a connected device)
+                case 129:  // GetNpadHandheldActivationMode
                     break;
                 default:
                     return unsupported_fullkey_command("IHidServer", req.cmd);

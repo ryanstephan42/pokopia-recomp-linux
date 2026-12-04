@@ -36,22 +36,29 @@ implementation. Eight external gamepads occupy player slots 1–8, presenting
 | Rumble / HD rumble / trigger haptics | Explicit IPC failure; no Android vibration sink, device list or claimed vibration hardware |
 | Gyro / accelerometer / sensor fusion | Explicit IPC failure, including acquisition/configuration/readings; six-axis rings have connected attribute **clear** |
 | Touch / on-screen controls / mouse / keyboard / gesture / debug pad / Xpad | Explicit IPC failure; no samples supplied |
-| Joy-Con assignment/split/merge, guest disconnect/clamp, home protection, handheld/communication controls | Explicit IPC failure; native host disconnect remains implemented |
+| Joy-Con assignment/split/merge, guest disconnect/clamp, home protection, handheld hardware/communication controls | Explicit IPC failure; native host disconnect remains implemented |
+| Handheld activation-mode declaration/readback (128/129) | Retained upstream configuration only; no handheld producer or connected-style change |
 | Controller applet UI, NFC/IR, SL/SR | Unsupported |
 | Battery/color and logical player LED pattern | Virtual npad ABI metadata only, not Android device telemetry or physical LED control |
 | Vendor-specific nonstandard mappings, remapping UI | Not implemented |
 
 `AndroidInputSource` selects `HidServicePolicy::FullKeyOnly`. The production
-`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109**:
+`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109, 128, 129**:
 applet resource creation, npad style/ID filters, activation/deactivation,
-style-change event and logical player LED metadata. Applet-resource command
+style-change event, logical player LED metadata and handheld activation-mode
+declaration/readback. Commands 128/129 use the unchanged upstream mutex-held
+state (`int64` mode at argument offset 8; readback returns that value). HID
+reset clears the declaration to zero. The declaration does not enter sampling
+or install a handheld input source: only registered resumed/focused external
+FullKey devices remain connected, including in handheld operation mode.
+Applet-resource command
 **0** returns the real shared-memory handle.
 
 Every other IHidServer command returns **`kernel::kNotImplemented` (0x4201)**,
 with a warning naming the service and command, before running a legacy handler.
 This includes sensor commands **60–83**, vibration **200–214**, device activation
 **1/11/21/31/40/51/55/56/58/59/91**, assignment/disconnect/clamp/home/handheld
-controls **107/120–134**, console sensors **300–310**, USB capability **400**,
+controls **107/120–127/130–134**, console sensors **300–310**, USB capability **400**,
 communication/touch/firmware placeholders **1000–1004**, and all Nmouse/Jcms
 commands. Unknown command IDs fail the same way. Failures supply no handles,
 child objects or fake output readings; there are no success-shaped unsupported
@@ -125,7 +132,11 @@ verify that formerly successful sensor acquisition/configuration/readings,
 vibration/list creation, touch/keyboard/gesture, assignment/disconnect/clamp
 and newer mouse paths now fail without fake handles or payloads. Positive
 HIPC cases verify style readback, ID-filter changes, a real style event handle,
-deactivation/revision activation and sampling. The NDK build compiles
+deactivation/revision activation and sampling. Handheld declaration cases
+roundtrip modes 0/1/2 through real HIPC without handles, preserve FullKey
+connectivity and no handheld duplication in handheld operation mode, and
+verify reset returns the declaration to zero. These are owned wire fixtures,
+not captured private-game serializer/PID evidence. The NDK build compiles
 and links ARM64 HID/input and compiles JNI. Neither command launches an emulator,
 discovers devices, reads private game data or proves physical gamepad I/O.
 

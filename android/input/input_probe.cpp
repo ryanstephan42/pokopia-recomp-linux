@@ -28,13 +28,15 @@ template<class T> T read(const uint8_t* p, size_t offset = 0) {
 
 // Real HIPC/CMIF dispatch, handles and shared memory; no test-only HID service.
 nxrt::hipc::Message call(uint32_t handle, uint32_t cmd, uint32_t argument = 1,
-                        uint32_t expected_result = 0, const std::vector<uint32_t>& ids = {}) {
+                        uint32_t expected_result = 0, const std::vector<uint32_t>& ids = {},
+                        uint64_t trailing_argument = 0) {
     nxrt::hipc::Message request, reply;
     request.type = 4;
     request.has_pid = true;
     request.raw.resize(32);
     const uint32_t header[] = {0x49434653, 0, cmd, 0, argument, 0, 0, 0};
     std::memcpy(request.raw.data(), header, sizeof header);
+    std::memcpy(request.raw.data() + 24, &trailing_argument, sizeof trailing_argument);
     if (!ids.empty()) {
         const size_t size = ids.size() * sizeof(uint32_t);
         const auto address = nxrt::mem::alloc_kernel(size);
@@ -117,6 +119,13 @@ int main() {
     call(server, 100);  // SetSupportedNpadStyleSet: FullKey
     auto styles = call(server, 101);
     require(styles.raw.size() >= 20 && read<uint32_t>(styles.raw.data(), 16) == 1, "read requested style filter");
+    for (uint64_t mode : {0ull, 1ull, 2ull}) {
+        call(server, 128, 1, 0, {}, mode);
+        auto declaration = call(server, 129);
+        require(declaration.raw.size() >= 24 && read<uint64_t>(declaration.raw.data(), 16) == mode
+                && declaration.copy.empty() && declaration.move.empty(),
+                "handheld activation declaration roundtrips without acquiring a device");
+    }
     call(server, 102, 0, 0, {0, 1, 2, 3, 4, 5, 6, 7});
     auto style_event = call(server, 106, 0);
     require(style_event.copy.size() == 1 &&
@@ -133,6 +142,11 @@ int main() {
     call(server, 102, 0, 0, {0, 1, 2, 3, 4, 5, 6, 7});
     services::hid_sample_once();
     require(read<uint32_t>(p1) == 1, "guest ID filter re-enables connected FullKey");
+    nxrt::config_set("am", "operation_mode", "handheld");
+    services::hid_sample_once();
+    require(read<uint32_t>(p1) == 1 && read<uint32_t>(p1 + 8 * 0x5000) == 0,
+            "handheld declaration/mode cannot duplicate external FullKey as handheld");
+    nxrt::config_set("am", "operation_mode", "docked");
     call(server, 104);
     const uint64_t before_inactive = read<uint64_t>(latest(p1), 8);
     services::hid_sample_once();
@@ -252,6 +266,9 @@ int main() {
     hid::set_input_source(nullptr);
     source->clear();
     services::hid_reset();  // joins the real sampler before memory teardown
+    auto reset_declaration = call(server, 129);
+    require(read<uint64_t>(reset_declaration.raw.data(), 16) == 0,
+            "HID reset clears retained handheld activation declaration");
     nxrt::kernel::handle_close(resource);
     nxrt::kernel::handle_close(server);
     nxrt::kernel::handle_close(get_memory.copy[0]);
