@@ -672,6 +672,24 @@ byte and no handles/objects; the byte/UID values are not logged. The next
 boundary is the explicit POSIX `am` EnsureSaveData refusal at195.733s,
 before guest resume, not a guest abort or permission to access saves.
 The exact new account case passes1/1 independently; ARM64 packaging passes.
+That refusal is the earlier default-policy boundary, not the latest opted-in
+result. With explicit user selection of a fresh app-private emulator-only save,
+the scoped namespace now creates successfully; AM20 passes at227.390s
+(raw16/out8B) and FSP51 at227.396s (raw72/one filesystem). The three focused
+namespace cases pass independently. An initial pre-entry attempt safely
+refused a missing configured title before any root I/O: data-only game Info
+has no `title_defaults` callback. The private integration binds `[title]`
+program_id from the already-registered public Pokopia2.0.1 Info before the
+first cached profile load, and explicitly selects64MiB quota/journal as
+emulator test policy, not recovered game save sizes. Full pkp_core is not
+registered; the existing virtual UID, languages, firmware and default
+no-save behavior remain unchanged. No existing PC/phone save is accessed.
+No filesystem Commit or actual game-write/reopen is observed yet.
+The next actual failure is HID128/raw20: the FullKey-only input model returns
+`0x4201`, which the guest retains as its termination/Break result. Separately,
+292 newly observed shader keys are not provisioned; this does not establish
+the cause of the HID refusal. No new translation, capture or successful
+present is claimed.
 Independent retained-LVP
 host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
 The full ARM64 private target compiles/links and packages successfully.
