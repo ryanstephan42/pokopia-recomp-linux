@@ -1014,7 +1014,8 @@ void setup_hid(ipc::Service& svc, const std::atomic<bool>& fullkey_only) {
             for (uint32_t i = 0; i < n; ++i) st().vibration[handles[i]] = values[i];
             if (!st().vib214_logged && n) {
                 st().vib214_logged = true;
-                NXLOG_I("hid", "SendVibrationValues2 (214): %u values, first handle %x, routed to the pad rumble", n, handles[0]);
+                NXLOG_I("hid", "SendVibrationValues2 (214): %u values, first handle %x, %s", n, handles[0],
+                        fullkey_only.load(std::memory_order_relaxed) ? "retained without physical output" : "routed to the pad rumble");
             }
         }
         for (uint32_t i = 0; i < n; ++i) forward_vibration(handles[i], values[i], fullkey_only);
@@ -1193,6 +1194,16 @@ public:
                 case 204:  // PermitVibration
                 case 205:  // IsVibrationPermitted
                 case 206:  // SendVibrationValues (retained only)
+                case 211:  // IsVibrationDeviceMounted (current sampled npad connectivity)
+                case 214:  // SendVibrationValues2 (retained only)
+                case 3111: // FinalizeJcms (release retained transfer address)
+                case 3112: // StartJcms (upstream retained request counter, no producer)
+                case 3131: // FinalizeNmouse
+                case 3132: // SetNmousePointerRanges
+                case 3133: // GetNmousePointerRanges
+                case 3136: // SetNmouseButtonConfigJoyLeftJcms (stored only)
+                case 3137: // SetNmouseButtonConfigJoyRightJcms (stored only)
+                case 3138: // SetMergedNmouseSourceTypes (stored only)
                     break;
                 default:
                     return unsupported_fullkey_command("IHidServer", req.cmd);

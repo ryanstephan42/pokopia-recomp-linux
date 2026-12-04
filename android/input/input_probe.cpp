@@ -126,8 +126,9 @@ int main() {
     // Former success/no-op, fake capability and zero-handle paths must fail on
     // the real wire before touching service state or creating child objects.
     for (uint32_t command : {1u, 11u, 21u, 31u, 60u, 62u, 69u, 82u, 91u,
-                             107u, 122u, 134u, 207u, 208u, 209u, 210u, 211u, 212u, 214u, 300u,
-                             400u, 1000u, 1002u, 3110u, 3139u})
+                             107u, 122u, 134u, 207u, 208u, 209u, 210u, 212u, 300u,
+                             400u, 1000u, 1002u, 3110u, 3113u, 3130u, 3134u, 3135u,
+                             3139u, 3140u, 3141u, 3142u, 3143u})
         call(server, command, 0, nxrt::kernel::kNotImplemented);
     unsigned sink_calls = 0;
     hid::set_vibration_sink([](uint32_t, int, const hid::VibrationValue&, void* user) {
@@ -168,7 +169,7 @@ int main() {
     batch.type = 4;
     batch.has_pid = true;
     batch.raw.resize(32);
-    const uint32_t batch_header[] = {0x49434653, 0, 206, 0};
+    uint32_t batch_header[] = {0x49434653, 0, 206, 0};
     std::memcpy(batch.raw.data(), batch_header, sizeof batch_header);
     const auto handles_address = nxrt::mem::alloc_kernel(sizeof batch_handles);
     const auto values_address = nxrt::mem::alloc_kernel(sizeof batch_values);
@@ -184,7 +185,59 @@ int main() {
     dispatch(server, batch);
     require_vibration(server, left, single);
     require_vibration(server, right, batch_values[1]);
+    std::array<uint32_t, 17> capped_handles{};
+    std::array<Vibration, 17> capped_values{};
+    for (size_t i = 0; i < capped_handles.size(); ++i) {
+        capped_handles[i] = 0x100000 + static_cast<uint32_t>(i);
+        capped_values[i] = single;
+    }
+    const auto capped_handles_address = nxrt::mem::alloc_kernel(sizeof capped_handles);
+    const auto capped_values_address = nxrt::mem::alloc_kernel(sizeof capped_values);
+    require(capped_handles_address && capped_values_address, "allocate owned Switch2 vibration cap buffers");
+    std::memcpy(reinterpret_cast<void*>(capped_handles_address), capped_handles.data(), sizeof capped_handles);
+    std::memcpy(reinterpret_cast<void*>(capped_values_address), capped_values.data(), sizeof capped_values);
+    const uint16_t switch2_form = 2;
+    batch_header[2] = 214;
+    std::memcpy(batch.raw.data(), batch_header, sizeof batch_header);
+    std::memcpy(batch.raw.data() + 24, &switch2_form, sizeof switch2_form);
+    auto capped_batch = batch;
+    capped_batch.send = {{capped_handles_address, sizeof capped_handles, 0},
+                        {capped_values_address, sizeof capped_values, 0}};
+    dispatch(server, capped_batch);
+    require_vibration(server, capped_handles[15], single);
+    require_vibration(server, capped_handles[16], {});
+    std::memcpy(reinterpret_cast<void*>(values_address), batch_values.data(), sizeof batch_values);
+    batch.send[1].size = sizeof batch_values;
+    dispatch(server, batch);
+    require_vibration(server, left, batch_values[0]);
+    require_vibration(server, right, batch_values[1]);
+    batch.send[1].size = sizeof(Vibration);
+    std::memcpy(reinterpret_cast<void*>(values_address), single.data(), sizeof single);
+    dispatch(server, batch);
+    require_vibration(server, left, single);
+    require_vibration(server, right, batch_values[1]);
     require(sink_calls == 0, "Android vibration retains values without invoking an installed sink");
+    call(server, 3112, 0);
+    call(server, 3136, 1, 0, {}, 0x03040201);
+    call(server, 3137, 1, 0, {}, 0x05040201);
+    call(server, 3138, 6);
+    nxrt::hipc::Message range;
+    range.type = 4;
+    range.raw.resize(32);
+    const uint32_t range_header[] = {0x49434653, 0, 3132, 0, 1280, 720, 0, 0};
+    std::memcpy(range.raw.data(), range_header, sizeof range_header);
+    dispatch(server, range);
+    auto pointer_range = call(server, 3133);
+    require(read<int32_t>(pointer_range.raw.data(), 16) == 1280
+            && read<int32_t>(pointer_range.raw.data(), 20) == 720,
+            "retained pointer range roundtrips without acquiring a pointer");
+    std::memset(range.raw.data() + 16, 0, 8);
+    dispatch(server, range);
+    pointer_range = call(server, 3133);
+    require(read<int32_t>(pointer_range.raw.data(), 16) == 1280
+            && read<int32_t>(pointer_range.raw.data(), 20) == 720, "upstream nonpositive range preserves configuration");
+    call(server, 3111);
+    call(server, 3131);
     auto create = call(server, 0);
     require(create.move.size() == 1, "CreateAppletResource session handle");
     const uint32_t resource = create.move[0];
@@ -217,6 +270,8 @@ int main() {
     services::hid_sample_once();
     require(read<uint32_t>(p1) == 0 && read<uint64_t>(latest(p1), 0x10) == 0,
             "inactive Activity has no phantom connected controller");
+    require(read<uint8_t>(call(server, 211, left).raw.data(), 16) == 0,
+            "mounted metadata does not invent a pad while inactive");
     source->lifecycle(true, true);
     call(server, 102, 0, 0, {7});
     services::hid_sample_once();
@@ -224,6 +279,9 @@ int main() {
     call(server, 102, 0, 0, {0, 1, 2, 3, 4, 5, 6, 7});
     services::hid_sample_once();
     require(read<uint32_t>(p1) == 1, "guest ID filter re-enables connected FullKey");
+    require(read<uint8_t>(call(server, 211, left).raw.data(), 16) == 1
+            && read<uint8_t>(call(server, 211, 0x903).raw.data(), 16) == 0,
+            "mounted metadata follows sampled connected pad and invalid IDs stay unmounted");
     nxrt::config_set("am", "operation_mode", "handheld");
     services::profile_reload();
     require(!services::profile().docked, "handheld sampling profile is active for the no-phantom assertion");
@@ -305,6 +363,8 @@ int main() {
         services::hid_sample_once();
         require(read<uint32_t>(p1) == 0 && read<uint64_t>(latest(p1), 0x10) == 0
                 && read<uint32_t>(latest(p1), 0x28) == 0, "focus/pause disconnect and neutralize");
+        require(read<uint8_t>(call(server, 211, left).raw.data(), 16) == 0,
+                "mounted metadata follows focus/pause disconnect");
         source->lifecycle(true, true);
         services::hid_sample_once();
         require(read<uint32_t>(p1) == 1 && read<uint64_t>(latest(p1), 0x10) == 0
@@ -349,6 +409,7 @@ int main() {
     hid::set_input_source(legacy);
     send_vibration(server, left, single);
     send_vibration(legacy_server, left, single);
+    dispatch(server, batch);
     require(sink_calls == 0, "latched Android sessions cannot regain rumble after source replacement");
     call(legacy_vibration.move[0], 0);
     nxrt::kernel::handle_close(legacy_vibration.move[0]);
@@ -370,6 +431,10 @@ int main() {
             "HID reset clears retained handheld activation declaration");
     require_vibration(server, left, {});
     require(read<uint8_t>(call(server, 205).raw.data(), 16) == 1, "HID reset restores vibration permission");
+    pointer_range = call(server, 3133);
+    require(read<int32_t>(pointer_range.raw.data(), 16) == 1920
+            && read<int32_t>(pointer_range.raw.data(), 20) == 1080, "HID reset restores pointer range defaults");
+    require(read<uint8_t>(call(server, 211, left).raw.data(), 16) == 0, "HID reset clears mounted connectivity");
     call(vibration_list.move[0], 0);
     nxrt::kernel::handle_close(vibration_list.move[0]);
     nxrt::kernel::handle_close(resource);

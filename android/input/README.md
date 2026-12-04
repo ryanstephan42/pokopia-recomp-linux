@@ -33,18 +33,20 @@ implementation. Eight external gamepads occupy player slots 1–8, presenting
 |---|---|
 | Standard Android/Xbox gamepad keys, sticks, triggers, d-pad; hotplug | Implemented; synthetic native/service and real Android-framework tests |
 | Physical gamepad / Bluetooth / USB input | **Not device-tested** |
-| Vibration configuration / values (200–206), active-list command 0 | Upstream retained state/readback and logical device metadata; activation accepted without physical activation |
+| Vibration configuration / values (200–206, 214), mounted query (211), active-list command 0 | Upstream retained state/readback and logical metadata; mounted follows sampled npad connection, activation creates no physical actuator |
 | Physical rumble / HD rumble / trigger haptics | No output; FullKey-only sessions never forward to a vibration sink, even if one is installed |
 | Gyro / accelerometer / sensor fusion | Explicit IPC failure, including acquisition/configuration/readings; six-axis rings have connected attribute **clear** |
 | Touch / on-screen controls / mouse / keyboard / gesture / debug pad / Xpad | Explicit IPC failure; no samples supplied |
 | Joy-Con assignment/split/merge, guest disconnect/clamp, home protection, handheld hardware/communication controls | Explicit IPC failure; native host disconnect remains implemented |
 | Handheld activation-mode declaration/readback (128/129) | Retained upstream configuration only; no handheld producer or connected-style change |
+| JCMS/Nmouse retained configuration (3111/3112/3131–3133/3136–3138) | Finalization, start counter, range/readback, button and merged-type declarations only; no pointer producer |
+| JCMS/Nmouse transfer initialization and pointer/cursor controls | Refused; upstream initializer lists virtual mouse devices and connects transfer-memory rings to PC feed, not an Android retained-only model |
 | Controller applet UI, NFC/IR, SL/SR | Unsupported |
 | Battery/color and logical player LED pattern | Virtual npad ABI metadata only, not Android device telemetry or physical LED control |
 | Vendor-specific nonstandard mappings, remapping UI | Not implemented |
 
 `AndroidInputSource` selects `HidServicePolicy::FullKeyOnly`. The production
-`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109, 128, 129, 200–206**:
+`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109, 128, 129, 200–206, 211, 214, 3111, 3112, 3131–3133, 3136–3138**:
 applet resource creation, npad style/ID filters, activation/deactivation,
 style-change event, logical player LED metadata and handheld activation-mode
 declaration/readback. Commands 128/129 use the unchanged upstream mutex-held
@@ -61,7 +63,10 @@ type/position and retains `InvalidNpadId` / `InvalidDeviceIndex` errors;
 `IActiveVibrationDeviceList` session whose **0** accepts activation without
 activating hardware; **204/205** retain/read permission; **206** retains arrays
 from two guest buffers, bounded by both buffer lengths and the upstream
-16-entry limit. Permission remains upstream configuration, not an Android
+16-entry limit. **214** uses the same two-buffer bounded retained contract
+(the documented Switch 2 form adds a u16 value 2); it shares the no-sink guard.
+**211** reports the upstream sampled npad connected flag, false for invalid
+IDs, not physical actuator presence. Permission remains upstream configuration, not an Android
 output gate or telemetry. Reset clears values and restores permission to true.
 The returned type/position is logical compatibility metadata, not proof of an
 actuator, and "actual" values are last retained guest values, not physical
@@ -71,11 +76,11 @@ removal/replacement. Newly created legacy-policy sessions retain PC forwarding.
 
 Every other IHidServer command returns **`kernel::kNotImplemented` (0x4201)**,
 with a warning naming the service and command, before running a legacy handler.
-This includes sensor commands **60–83**, remaining vibration **207–214**, device activation
+This includes sensor commands **60–83**, remaining vibration **207–210/212**, device activation
 **1/11/21/31/40/51/55/56/58/59/91**, assignment/disconnect/clamp/home/handheld
 controls **107/120–127/130–134**, console sensors **300–310**, USB capability **400**,
 communication/touch/firmware placeholders **1000–1004**, and all Nmouse/Jcms
-commands. Unknown command IDs fail the same way. Failures supply no handles,
+commands other than the retained subset above. Unknown command IDs fail the same way. Failures supply no handles,
 child objects or fake output readings; there are no success-shaped unsupported
 IHidServer exceptions. Installing an unrelated vibration sink does not relax
 this policy.
@@ -86,6 +91,20 @@ Vibration-list activation is upstream's output-free compatibility operation
 under either policy; unknown child commands still fail. Other input sources
 retain their previous service behavior and stationary six-axis default; Windows
 compatibility is not globally restricted.
+
+Retained Nmouse ranges use upstream signed width/height arguments at offsets
+0/4, with nonpositive values preserving the previous range; reset restores
+1920x1080. Button declarations store eight bytes at argument offset8; merged
+types store the u32 at0. Finalization drops retained transfer addresses;
+StartJcms increments only the existing request counter and creates no source.
+Initialization **3110/3130/3139** remains refused: upstream's transfer-memory
+model is attached to `sample_nmouse`, and Nmouse initialization lists a merged
+mouse plus Joy-Con(R) unless a mutable global mode is Off. This port does not
+rely on that mode to justify a producer-free ABI. **3135/3141** need initialized
+cursor/handle bytes, and **3140** merely logs that the PC pointer is not moved;
+none supplies an established retained Android pointer contract. They remain
+refused along with3113/3134/3142/3143. Source/documented layouts, not observed
+request raw size, determine the permitted fixture arguments.
 
 ## Parent-owned app integration
 
@@ -156,7 +175,11 @@ not captured private-game serializer/PID evidence. Vibration fixtures exercise
 list creation/activation, type/position metadata and both handle errors,
 single and descriptor-array value readback (including unequal buffer lengths),
 permission/reset and zero calls to an installed sink across source replacement.
-A fresh legacy session still invokes that sink. The NDK build compiles
+A fresh legacy session still invokes that sink. Switch 2 cases verify214's
+16-entry cap and unequal-buffer bounds,211's inactive/focus/pause/reset
+connectivity, and pointer range readback/nonpositive/reset semantics without
+initializing transfer memory or a pointer. Refused producer-bound operations
+remain negative HIPC cases. The NDK build compiles
 and links ARM64 HID/input and compiles JNI. Neither command launches an emulator,
 discovers devices, reads private game data or proves physical gamepad I/O.
 
