@@ -684,12 +684,33 @@ first cached profile load, and explicitly selects64MiB quota/journal as
 emulator test policy, not recovered game save sizes. Full pkp_core is not
 registered; the existing virtual UID, languages, firmware and default
 no-save behavior remain unchanged. No existing PC/phone save is accessed.
-No filesystem Commit or actual game-write/reopen is observed yet.
-The next actual failure is HID128/raw20: the FullKey-only input model returns
-`0x4201`, which the guest retains as its termination/Break result. Separately,
-292 newly observed shader keys are not provisioned; this does not establish
-the cause of the HID refusal. No new translation, capture or successful
-present is claimed.
+That run next reaches HID128/raw20: FullKey-only policy returns `0x4201`,
+which the guest retains as its termination/Break result. The coherent repair
+permits only128/129 through unchanged upstream declaration/readback/reset
+handlers, without adding handheld hardware, sampling or connectivity.
+The corrected focused input probe passes1/1; it opens the handheld style/ID
+filters and reloads the cached operation-mode profile before asserting no
+duplicate handheld samples, unlike the original masked assertion.
+
+A later bounded run actually reopens the same selected namespace at6.361s,
+then AM20/FSP51 again pass229.644/229.652s and HID128 passes232.193s
+(raw20/out0B/no handles or objects). One intervening pre-entry run safely
+stopped on the unchanged native-window initialization deadline; that guard
+is not reproduced in the instrumented retry, but its cause is not attributed.
+No readiness/deadline relaxation or save reset/reseed occurred.
+The explicitly selected shader delta covers79 of292 new keys:212 absent
+from the existing authorized corpus and1 control-divergent key stay withheld.
+Only the79 SPVs plus replacement results/width marker are transferred;
+the retained baseline is independently hash-checked, app-privately copied,
+overlaid and verified as an exact3817-key/3819-file successor before switching.
+Rollback baseline bytes are preserved. Actual missing lookups are now213,
+with zero provisioned keys missing. Four partial compute modules are expected
+subgroup refusals on measured emulator profiles; no such admission rejection
+is reached here, and cache lookup is not shader execution proof.
+Next actual failure is FullKey-only HID203/raw8 returning `0x4201`, followed
+by retained guest termination/Break, independently of the shader gaps.
+No filesystem/file/directory command or game Commit/write is observed.
+No new assets, capture or successful present is claimed.
 Independent retained-LVP
 host-VI checks pass3/3 with zero skips, but the validation layer is unavailable.
 The full ARM64 private target compiles/links and packages successfully.
