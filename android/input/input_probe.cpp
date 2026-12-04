@@ -27,10 +27,29 @@ template<class T> T read(const uint8_t* p, size_t offset = 0) {
 }
 
 // Real HIPC/CMIF dispatch, handles and shared memory; no test-only HID service.
+nxrt::hipc::Message dispatch(uint32_t handle, const nxrt::hipc::Message& request,
+                            uint32_t expected_result = 0) {
+    nxrt::hipc::Message reply;
+    alignas(16) std::array<uint32_t, 64> words{};
+    std::string error;
+    require(nxrt::hipc::build(request, words.data(), words.size(), &error) != 0, "build HIPC request");
+    require(nxrt::ipc::send_sync_request(nullptr, handle, reinterpret_cast<uintptr_t>(words.data()),
+                                      sizeof words) == 0, "production SendSyncRequest");
+    require(nxrt::hipc::parse(words.data(), words.size(), reply, &error), "parse HIPC response");
+    require(reply.raw.size() >= 16 && read<uint32_t>(reply.raw.data()) == 0x4f434653, "CMIF response header");
+    require(read<uint32_t>(reply.raw.data(), 8) == expected_result, "CMIF expected Result");
+    if (expected_result)
+        // A no-handle CMIF reply has eight trailing HIPC alignment bytes.
+        require(reply.copy.empty() && reply.move.empty() && reply.raw.size() == 24
+                && read<uint64_t>(reply.raw.data(), 16) == 0,
+                "failed command returns no handles or fake readings");
+    return reply;
+}
+
 nxrt::hipc::Message call(uint32_t handle, uint32_t cmd, uint32_t argument = 1,
                         uint32_t expected_result = 0, const std::vector<uint32_t>& ids = {},
                         uint64_t trailing_argument = 0) {
-    nxrt::hipc::Message request, reply;
+    nxrt::hipc::Message request;
     request.type = 4;
     request.has_pid = true;
     request.raw.resize(32);
@@ -44,20 +63,27 @@ nxrt::hipc::Message call(uint32_t handle, uint32_t cmd, uint32_t argument = 1,
         std::memcpy(reinterpret_cast<void*>(address), ids.data(), size);
         request.send.push_back({address, size, 0});
     }
-    alignas(16) std::array<uint32_t, 64> words{};
-    std::string error;
-    require(nxrt::hipc::build(request, words.data(), words.size(), &error) != 0, "build HIPC request");
-    require(nxrt::ipc::send_sync_request(nullptr, handle, reinterpret_cast<uintptr_t>(words.data()),
-                                      sizeof words) == 0, "production SendSyncRequest");
-    require(nxrt::hipc::parse(words.data(), words.size(), reply, &error), "parse HIPC response");
-    require(reply.raw.size() >= 16 && read<uint32_t>(reply.raw.data()) == 0x4f434653, "CMIF response header");
-    require(read<uint32_t>(reply.raw.data(), 8) == expected_result, "CMIF expected Result");
-    if (expected_result)
-        // A no-handle CMIF reply has eight trailing HIPC alignment bytes.
-        require(reply.copy.empty() && reply.move.empty() && reply.raw.size() == 24
-                && read<uint64_t>(reply.raw.data(), 16) == 0,
-                "unsupported command returns no handles or fake readings");
-    return reply;
+    return dispatch(handle, request, expected_result);
+}
+
+using Vibration = std::array<float, 4>;
+void send_vibration(uint32_t server, uint32_t handle, const Vibration& value) {
+    nxrt::hipc::Message request;
+    request.type = 4;
+    request.has_pid = true;
+    request.raw.resize(48);
+    const uint32_t header[] = {0x49434653, 0, 201, 0, handle};
+    std::memcpy(request.raw.data(), header, sizeof header);
+    std::memcpy(request.raw.data() + 20, value.data(), sizeof value);
+    auto reply = dispatch(server, request);
+    require(reply.copy.empty() && reply.move.empty(), "retaining vibration acquires no hardware");
+}
+
+void require_vibration(uint32_t server, uint32_t handle, const Vibration& value) {
+    const auto reply = call(server, 202, handle);
+    require(reply.raw.size() >= 32 && reply.copy.empty() && reply.move.empty()
+            && std::memcmp(reply.raw.data() + 16, value.data(), sizeof value) == 0,
+            "vibration readback retains four floats per handle");
 }
 
 // Byte offsets independently checked against public libnx hid.h:
@@ -100,9 +126,65 @@ int main() {
     // Former success/no-op, fake capability and zero-handle paths must fail on
     // the real wire before touching service state or creating child objects.
     for (uint32_t command : {1u, 11u, 21u, 31u, 60u, 62u, 69u, 82u, 91u,
-                             107u, 122u, 134u, 200u, 201u, 203u, 211u, 300u,
+                             107u, 122u, 134u, 207u, 208u, 209u, 210u, 211u, 212u, 214u, 300u,
                              400u, 1000u, 1002u, 3110u, 3139u})
         call(server, command, 0, nxrt::kernel::kNotImplemented);
+    unsigned sink_calls = 0;
+    hid::set_vibration_sink([](uint32_t, int, const hid::VibrationValue&, void* user) {
+        ++*static_cast<unsigned*>(user);
+    }, &sink_calls);
+    constexpr uint32_t left = 3, right = 0x10003;
+    for (const auto [handle, type, position] :
+         {std::array<uint32_t, 3>{left, 1, 1}, {right, 1, 2}, {8, 2, 0}, {0, 0, 0}}) {
+        const auto info = call(server, 200, handle);
+        require(info.raw.size() >= 24 && read<uint32_t>(info.raw.data(), 16) == type
+                && read<uint32_t>(info.raw.data(), 20) == position
+                && info.copy.empty() && info.move.empty(), "upstream logical vibration type and position");
+    }
+    call(server, 200, 0x903, services::res(202, 123));
+    call(server, 200, 0x20003, services::res(202, 124));
+    auto vibration_list = call(server, 203);
+    require(vibration_list.move.size() == 1 && vibration_list.copy.empty(),
+            "active vibration list returns a real service session");
+    call(vibration_list.move[0], 0, left);
+    call(vibration_list.move[0], 1, left, nxrt::kernel::kStubService);
+    require_vibration(server, left, {});
+    const Vibration single{0.25f, 160.0f, 0.5f, 320.0f};
+    send_vibration(server, left, single);
+    require_vibration(server, left, single);
+    require_vibration(server, right, {});
+    for (uint32_t permitted : {0u, 1u}) {
+        call(server, 204, permitted);
+        send_vibration(server, left, single);
+        require_vibration(server, left, single);
+        const auto permission = call(server, 205);
+        require(read<uint8_t>(permission.raw.data(), 16) == permitted,
+                "vibration permission retained and read back");
+    }
+    const std::array<uint32_t, 2> batch_handles{left, right};
+    const std::array<Vibration, 2> batch_values{{{0.75f, 120.0f, 0.125f, 240.0f},
+                                              {0.5f, 80.0f, 1.0f, 400.0f}}};
+    nxrt::hipc::Message batch;
+    batch.type = 4;
+    batch.has_pid = true;
+    batch.raw.resize(32);
+    const uint32_t batch_header[] = {0x49434653, 0, 206, 0};
+    std::memcpy(batch.raw.data(), batch_header, sizeof batch_header);
+    const auto handles_address = nxrt::mem::alloc_kernel(sizeof batch_handles);
+    const auto values_address = nxrt::mem::alloc_kernel(sizeof batch_values);
+    require(handles_address && values_address, "allocate owned vibration descriptor buffers");
+    std::memcpy(reinterpret_cast<void*>(handles_address), batch_handles.data(), sizeof batch_handles);
+    std::memcpy(reinterpret_cast<void*>(values_address), batch_values.data(), sizeof batch_values);
+    batch.send = {{handles_address, sizeof batch_handles, 0}, {values_address, sizeof batch_values, 0}};
+    dispatch(server, batch);
+    require_vibration(server, left, batch_values[0]);
+    require_vibration(server, right, batch_values[1]);
+    std::memcpy(reinterpret_cast<void*>(values_address), single.data(), sizeof single);
+    batch.send[1].size = sizeof single;
+    dispatch(server, batch);
+    require_vibration(server, left, single);
+    require_vibration(server, right, batch_values[1]);
+    require(sink_calls == 0, "Android vibration retains values without invoking an installed sink");
     auto create = call(server, 0);
     require(create.move.size() == 1, "CreateAppletResource session handle");
     const uint32_t resource = create.move[0];
@@ -260,13 +342,23 @@ int main() {
             "legacy/Windows zero-handle compatibility remains unchanged");
     auto legacy_vibration = call(legacy_server, 203);
     require(legacy_vibration.move.size() == 1, "legacy vibration-list creation remains available");
-    // A child created by a legacy client must not bypass the Android policy.
     hid::set_input_source(source);
-    call(legacy_vibration.move[0], 0, 0, nxrt::kernel::kNotImplemented);
+    call(legacy_vibration.move[0], 0);
+    send_vibration(legacy_server, left, single);  // Latch policy on a formerly legacy server.
+    require(sink_calls == 0, "legacy server cannot forward vibration after selecting Android policy");
     hid::set_input_source(legacy);
+    send_vibration(server, left, single);
+    send_vibration(legacy_server, left, single);
+    require(sink_calls == 0, "latched Android sessions cannot regain rumble after source replacement");
     call(legacy_vibration.move[0], 0);
     nxrt::kernel::handle_close(legacy_vibration.move[0]);
     nxrt::kernel::handle_close(legacy_server);
+    uint32_t unrestricted_server = 0;
+    require(nxrt::ipc::connect_named_port("hid", &unrestricted_server) == 0, "connect unchanged legacy vibration service");
+    send_vibration(unrestricted_server, left, single);
+    require(sink_calls == 1, "new legacy sessions preserve upstream physical sink forwarding");
+    nxrt::kernel::handle_close(unrestricted_server);
+    hid::set_vibration_sink(nullptr);
     services::hid_sample_once();
     require(read<uint32_t>(latest(p1, 0x1758, 0x68, 0x10), 0x60) == 1,
             "legacy Windows/manual stationary six-axis behavior preserved");
@@ -276,6 +368,10 @@ int main() {
     auto reset_declaration = call(server, 129);
     require(read<uint64_t>(reset_declaration.raw.data(), 16) == 0,
             "HID reset clears retained handheld activation declaration");
+    require_vibration(server, left, {});
+    require(read<uint8_t>(call(server, 205).raw.data(), 16) == 1, "HID reset restores vibration permission");
+    call(vibration_list.move[0], 0);
+    nxrt::kernel::handle_close(vibration_list.move[0]);
     nxrt::kernel::handle_close(resource);
     nxrt::kernel::handle_close(server);
     nxrt::kernel::handle_close(get_memory.copy[0]);

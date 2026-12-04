@@ -33,7 +33,8 @@ implementation. Eight external gamepads occupy player slots 1–8, presenting
 |---|---|
 | Standard Android/Xbox gamepad keys, sticks, triggers, d-pad; hotplug | Implemented; synthetic native/service and real Android-framework tests |
 | Physical gamepad / Bluetooth / USB input | **Not device-tested** |
-| Rumble / HD rumble / trigger haptics | Explicit IPC failure; no Android vibration sink, device list or claimed vibration hardware |
+| Vibration configuration / values (200–206), active-list command 0 | Upstream retained state/readback and logical device metadata; activation accepted without physical activation |
+| Physical rumble / HD rumble / trigger haptics | No output; FullKey-only sessions never forward to a vibration sink, even if one is installed |
 | Gyro / accelerometer / sensor fusion | Explicit IPC failure, including acquisition/configuration/readings; six-axis rings have connected attribute **clear** |
 | Touch / on-screen controls / mouse / keyboard / gesture / debug pad / Xpad | Explicit IPC failure; no samples supplied |
 | Joy-Con assignment/split/merge, guest disconnect/clamp, home protection, handheld hardware/communication controls | Explicit IPC failure; native host disconnect remains implemented |
@@ -43,7 +44,7 @@ implementation. Eight external gamepads occupy player slots 1–8, presenting
 | Vendor-specific nonstandard mappings, remapping UI | Not implemented |
 
 `AndroidInputSource` selects `HidServicePolicy::FullKeyOnly`. The production
-`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109, 128, 129**:
+`IHidServer` dispatch permits only **0, 100, 101, 102, 103, 104, 106, 108, 109, 128, 129, 200–206**:
 applet resource creation, npad style/ID filters, activation/deactivation,
 style-change event, logical player LED metadata and handheld activation-mode
 declaration/readback. Commands 128/129 use the unchanged upstream mutex-held
@@ -54,9 +55,23 @@ FullKey devices remain connected, including in handheld operation mode.
 Applet-resource command
 **0** returns the real shared-memory handle.
 
+Vibration commands reuse the upstream contract: **200** decodes logical handle
+type/position and retains `InvalidNpadId` / `InvalidDeviceIndex` errors;
+**201/202** store/read back four floats per handle; **203** returns a real
+`IActiveVibrationDeviceList` session whose **0** accepts activation without
+activating hardware; **204/205** retain/read permission; **206** retains arrays
+from two guest buffers, bounded by both buffer lengths and the upstream
+16-entry limit. Permission remains upstream configuration, not an Android
+output gate or telemetry. Reset clears values and restores permission to true.
+The returned type/position is logical compatibility metadata, not proof of an
+actuator, and "actual" values are last retained guest values, not physical
+measurements. No Android haptics or controller rumble is driven: forwarding is
+disabled by the same per-session FullKey policy latch, including after source
+removal/replacement. Newly created legacy-policy sessions retain PC forwarding.
+
 Every other IHidServer command returns **`kernel::kNotImplemented` (0x4201)**,
 with a warning naming the service and command, before running a legacy handler.
-This includes sensor commands **60–83**, vibration **200–214**, device activation
+This includes sensor commands **60–83**, remaining vibration **207–214**, device activation
 **1/11/21/31/40/51/55/56/58/59/91**, assignment/disconnect/clamp/home/handheld
 controls **107/120–127/130–134**, console sensors **300–310**, USB capability **400**,
 communication/touch/firmware placeholders **1000–1004**, and all Nmouse/Jcms
@@ -66,8 +81,9 @@ IHidServer exceptions. Installing an unrelated vibration sink does not relax
 this policy.
 
 The policy latches per HID session, preventing temporary input-source removal
-from restoring legacy fake hardware. A legacy-created vibration child also
-rejects activation while the Android source is installed. Other input sources
+from restoring legacy fake hardware or physical vibration forwarding.
+Vibration-list activation is upstream's output-free compatibility operation
+under either policy; unknown child commands still fail. Other input sources
 retain their previous service behavior and stationary six-axis default; Windows
 compatibility is not globally restricted.
 
@@ -129,14 +145,18 @@ pseudo-buttons, triggers/hats, SystemExt mirroring, wraparound/sample sequence,
 inactive/disconnect clearing, slot bounds, guest style filtering, unavailable
 six-axis and preservation of the legacy source behavior. Negative HIPC requests
 verify that formerly successful sensor acquisition/configuration/readings,
-vibration/list creation, touch/keyboard/gesture, assignment/disconnect/clamp
+remaining vibration hardware commands, touch/keyboard/gesture, assignment/disconnect/clamp
 and newer mouse paths now fail without fake handles or payloads. Positive
 HIPC cases verify style readback, ID-filter changes, a real style event handle,
 deactivation/revision activation and sampling. Handheld declaration cases
 roundtrip modes 0/1/2 through real HIPC without handles, preserve FullKey
 connectivity and no handheld duplication in handheld operation mode, and
 verify reset returns the declaration to zero. These are owned wire fixtures,
-not captured private-game serializer/PID evidence. The NDK build compiles
+not captured private-game serializer/PID evidence. Vibration fixtures exercise
+list creation/activation, type/position metadata and both handle errors,
+single and descriptor-array value readback (including unequal buffer lengths),
+permission/reset and zero calls to an installed sink across source replacement.
+A fresh legacy session still invokes that sink. The NDK build compiles
 and links ARM64 HID/input and compiles JNI. Neither command launches an emulator,
 discovers devices, reads private game data or proves physical gamepad I/O.
 

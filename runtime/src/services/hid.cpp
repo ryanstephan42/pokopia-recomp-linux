@@ -628,7 +628,8 @@ int slot_of_handle(uint32_t h) {
 
 // Forwards a stored value to the vibration sink: the handle's npad slot and its position (0 left or the only device, 1 right). Handles
 // whose npad is invalid or whose position is past 1 are not forwarded. Called without st().mu held.
-void forward_vibration(uint32_t h, const VibValue& v) {
+void forward_vibration(uint32_t h, const VibValue& v, const std::atomic<bool>& fullkey_only) {
+    if (fullkey_only.load(std::memory_order_relaxed)) return;  // Retain values, never drive a FullKey-only session's sink.
     const int slot = slot_of_handle(h);
     const uint32_t hand = decode_handle(h).position;
     if (slot < 0 || hand > 1) return;
@@ -697,13 +698,12 @@ uint32_t unsupported_fullkey_command(const char* service, uint32_t command) {
 std::shared_ptr<ipc::Service> make_vibration_list() {
     return make_iface("nn::hid::IActiveVibrationDeviceList", [](ipc::Service& svc) {
         svc.add_cmd(0, "ActivateVibrationDevice", [](ipc::Request&, ipc::Response&) -> uint32_t {
-            if (fullkey_only_input()) return unsupported_fullkey_command("IActiveVibrationDeviceList", 0);
-            return 0;   // legacy compatibility: accepted without device activation
+            return 0;   // upstream compatibility: accepted without device activation
         });
     });
 }
 
-void setup_hid(ipc::Service& svc) {
+void setup_hid(ipc::Service& svc, const std::atomic<bool>& fullkey_only) {
     // ---- resource and the device activations
     svc.add_cmd(0, "CreateAppletResource", [](ipc::Request&, ipc::Response& rsp) -> uint32_t {
         {
@@ -923,7 +923,7 @@ void setup_hid(ipc::Service& svc) {
         rsp.push<uint32_t>(pos);
         return 0;
     });
-    svc.add_cmd(201, "SendVibrationValue", [](ipc::Request& req, ipc::Response&) -> uint32_t {
+    svc.add_cmd(201, "SendVibrationValue", [&fullkey_only](ipc::Request& req, ipc::Response&) -> uint32_t {
         // Handle (u32), then the VibrationValue (4 floats) right after it. The aruid that follows is not needed here.
         const uint32_t h = req.arg<uint32_t>(0);
         VibValue v;
@@ -935,7 +935,7 @@ void setup_hid(ipc::Service& svc) {
             std::lock_guard<std::mutex> lk(st().mu);
             st().vibration[h] = v;
         }
-        forward_vibration(h, v);
+        forward_vibration(h, v, fullkey_only);
         return 0;
     });
     svc.add_cmd(202, "GetActualVibrationValue", [](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
@@ -963,7 +963,7 @@ void setup_hid(ipc::Service& svc) {
         rsp.push<uint8_t>(st().vibration_permitted ? 1 : 0);
         return 0;
     });
-    svc.add_cmd(206, "SendVibrationValues", [](ipc::Request& req, ipc::Response&) -> uint32_t {
+    svc.add_cmd(206, "SendVibrationValues", [&fullkey_only](ipc::Request& req, ipc::Response&) -> uint32_t {
         // Two buffers: an array of handles (u32) and an array of VibrationValue (16 bytes each), same entry count.
         const ipc::Buffer hb = req.in_buf(0), vb = req.in_buf(1);
         const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(std::min<uint64_t>(hb.size / 4, vb.size / 16), 16));
@@ -984,7 +984,7 @@ void setup_hid(ipc::Service& svc) {
             std::lock_guard<std::mutex> lk(st().mu);
             for (uint32_t i = 0; i < n; ++i) st().vibration[handles[i]] = values[i];
         }
-        for (uint32_t i = 0; i < n; ++i) forward_vibration(handles[i], values[i]);
+        for (uint32_t i = 0; i < n; ++i) forward_vibration(handles[i], values[i], fullkey_only);
         return 0;
     });
     ignore_cmd(svc, 207, "SendVibrationGcErmCommand");
@@ -998,7 +998,7 @@ void setup_hid(ipc::Service& svc) {
         return 0;
     });
     ignore_cmd(svc, 212, "SendVibrationValueInBool");
-    svc.add_cmd(214, "SendVibrationValues2", [](ipc::Request& req, ipc::Response&) -> uint32_t {
+    svc.add_cmd(214, "SendVibrationValues2", [&fullkey_only](ipc::Request& req, ipc::Response&) -> uint32_t {
         // Switch 2: nn::hid::detail::SendVibrationValues (sdk 0x750064d360) sends this instead of 206 unless the Switch 1 compatible
         // mode is set, with the same two buffers (handles, VibrationValues) and an extra u16 (2). Forwarded like 206.
         const ipc::Buffer hb = req.in_buf(0), vb = req.in_buf(1);
@@ -1017,7 +1017,7 @@ void setup_hid(ipc::Service& svc) {
                 NXLOG_I("hid", "SendVibrationValues2 (214): %u values, first handle %x, routed to the pad rumble", n, handles[0]);
             }
         }
-        for (uint32_t i = 0; i < n; ++i) forward_vibration(handles[i], values[i]);
+        for (uint32_t i = 0; i < n; ++i) forward_vibration(handles[i], values[i], fullkey_only);
         return 0;
     });
 
@@ -1166,7 +1166,7 @@ void setup_hid(ipc::Service& svc) {
 class HidServer final : public ipc::Service {
 public:
     HidServer() : ipc::Service("nn::hid::IHidServer"), fullkey_only_(fullkey_only_input()) {
-        setup_hid(*this);
+        setup_hid(*this, fullkey_only_);
     }
 
     uint32_t handle(ipc::Request& req, ipc::Response& rsp) override {
@@ -1186,6 +1186,13 @@ public:
                 case 109:  // ActivateNpadWithRevision
                 case 128:  // SetNpadHandheldActivationMode (retained policy, not a connected device)
                 case 129:  // GetNpadHandheldActivationMode
+                case 200:  // GetVibrationDeviceInfo (logical handle metadata, not hardware telemetry)
+                case 201:  // SendVibrationValue (retained only)
+                case 202:  // GetActualVibrationValue
+                case 203:  // CreateActiveVibrationDeviceList
+                case 204:  // PermitVibration
+                case 205:  // IsVibrationPermitted
+                case 206:  // SendVibrationValues (retained only)
                     break;
                 default:
                     return unsupported_fullkey_command("IHidServer", req.cmd);
