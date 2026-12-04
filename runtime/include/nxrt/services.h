@@ -86,6 +86,18 @@ bool register_time_user_service();
 // Read-only virtual RomFS IStorage for the SDK's own MountRom parser.
 // Explicit source; disabled-only access logging, no saves, devices or writable filesystem.
 bool register_romfs_service(const std::string& directory);
+// Opt-in account save namespace (port policy; the default registrations above have no save access). The embedding supplies one
+// absolute app-private root and selects CreateNew (atomically make a fresh root; an existing entry fails as occupied) or
+// ReopenSelected (only that root, created earlier by CreateNew for the same configured title/UID). Nothing is discovered or imported.
+// The namespace holds the root and an exclusive lock until its last reference (registrations, sessions, open files) drops;
+// null with `error` set on failure. Pass the same namespace to both registrations below.
+class SaveNamespace;
+enum class SaveNamespaceMode { CreateNew, ReopenSelected };
+std::shared_ptr<SaveNamespace> open_save_namespace(const std::string& absolute_root, SaveNamespaceMode mode, std::string* error);
+// AM IApplicationFunctions EnsureSaveData creates/checks the configured user's account save in `saves`.
+void register_am(std::shared_ptr<SaveNamespace> saves);
+// The RomFS provider above plus fsp-srv OpenSaveDataFileSystem (51) for that account save only.
+bool register_romfs_service(const std::string& directory, std::shared_ptr<SaveNamespace> saves);
 #endif
 // Resets volatile service state (tests, a restart of the guest), not persistent diagnostic records.
 void reset_all();

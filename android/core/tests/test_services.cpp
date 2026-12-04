@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -337,6 +338,244 @@ NXTEST(account_existence_reports_only_configured_launch_user_without_other_accou
     const auto shared = domain.call(1, launch);
     REQUIRE(shared.ok() && !shared.out.empty());
     CHECK_EQ(shared.get<uint8_t>(0), 1u);
+}
+
+namespace {
+// The configured title/user the opt-in save namespace binds to, restored to the defaults afterwards.
+struct SaveProfile {
+    explicit SaveProfile(const char* program_id = "0x0100000000a5a000") {
+        config_set("title", "program_id", program_id);
+        config_set("title", "account_save_size", "0x100000");
+        config_set("title", "account_save_journal", "0x100000");
+        services::profile_reload();
+    }
+    ~SaveProfile() {
+        config_clear();
+        services::profile_reload();
+    }
+};
+
+const uint8_t* guest_text(const char* text) {
+    const size_t size = std::strlen(text) + 1;
+    auto* p = guest_buffer(size);
+    std::memcpy(p, text, size);
+    return p;
+}
+
+nxsvc::Args save_attr(uint8_t space, uint64_t program_id, uint64_t uid_hi, uint64_t uid_lo, uint8_t type) {
+    return nxsvc::Args().u8(space).pad(7).u64(program_id).u64(uid_hi).u64(uid_lo).u64(0).u8(type).u8(0).u16(0).pad(0x1C);
+}
+
+bool unpublished_reply(const nxsvc::Reply& reply) {
+    return std::all_of(reply.out.begin(), reply.out.end(), [](uint8_t v) { return v == 0; }) && reply.copy.empty() &&
+           reply.move.empty() && reply.objects.empty();
+}
+
+// fsp-srv OpenSaveDataFileSystem for the configured user's account save of the current program.
+nxsvc::Session mount_account_save(nxsvc::Session& fsp) {
+    const auto& user = services::profile();
+    const auto reply = fsp.call(51, save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1));
+    CHECK(reply.ok());
+    CHECK_EQ(reply.move.size(), 1u);
+    return fsp.sub(reply);
+}
+
+nxsvc::Session application_functions() {
+    auto oe = nxsvc::connect("appletOE");
+    CHECK(oe.valid());
+    const auto proxy_reply = oe.call(0, nxsvc::Args().with_pid().u64(0));
+    CHECK(proxy_reply.ok());
+    auto proxy = oe.sub(proxy_reply);
+    const auto functions = proxy.call(20);
+    CHECK(functions.ok());
+    return proxy.sub(functions);
+}
+
+uint32_t save_write(nxsvc::Session& filesystem, const char* path, const std::string& bytes) {
+    auto created = filesystem.call(0, nxsvc::Args().u32(0).pad(4).i64(static_cast<int64_t>(bytes.size())).buf_x(guest_text(path), std::strlen(path) + 1));
+    if (!created.ok()) return created.result;
+    const auto opened = filesystem.call(8, nxsvc::Args().u32(3).buf_x(guest_text(path), std::strlen(path) + 1));
+    if (!opened.ok()) return opened.result;
+    auto file = filesystem.sub(opened);
+    auto* data = guest_buffer(bytes.size());
+    std::memcpy(data, bytes.data(), bytes.size());
+    return file.call(1, nxsvc::Args().u32(0).pad(4).i64(0).u64(bytes.size()).buf_a(data, bytes.size())).result;
+}
+
+std::string save_read(nxsvc::Session& filesystem, const char* path) {
+    const auto opened = filesystem.call(8, nxsvc::Args().u32(1).buf_x(guest_text(path), std::strlen(path) + 1));
+    if (!opened.ok()) return "<missing>";
+    auto file = filesystem.sub(opened);
+    auto* out = guest_buffer(64);
+    const auto read = file.call(0, nxsvc::Args().u32(0).pad(4).i64(0).u64(64).buf_b(out, 64));
+    CHECK(read.ok());
+    return std::string(reinterpret_cast<const char*>(out), read.get<uint64_t>(0));
+}
+} // namespace
+
+NXTEST(save_namespace_default_registrations_keep_no_save_access) {
+    Environment env;
+    SaveProfile title;
+    Directory romfs;
+    { std::ofstream(romfs.path / "payload.bin") << "romfs"; }
+    ipc::registry_reset();
+    services::register_am();
+    REQUIRE(services::register_romfs_service(romfs.path.string()));
+    const auto& user = services::profile();
+    auto functions = application_functions();
+    const auto ensure = functions.call(20, nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo));
+    CHECK_EQ(ensure.result, kernel::kNotImplemented);
+    CHECK(unpublished_reply(ensure));
+    auto fsp = nxsvc::connect("fsp-srv");
+    REQUIRE(fsp.valid());
+    REQUIRE(fsp.call(1, nxsvc::Args().with_pid().u64(0)).ok());
+    const auto mount = fsp.call(51, save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1));
+    CHECK_EQ(mount.result, kernel::kStubService);
+    CHECK(unpublished_reply(mount));
+}
+
+NXTEST(save_namespace_ensure_mount_commit_and_explicit_reopen_persist_only_committed_state) {
+    Environment env;
+    SaveProfile title;
+    Directory base, romfs;
+    { std::ofstream(romfs.path / "payload.bin") << "romfs"; }
+    const auto root = (base.path / "fresh-namespace").string();
+    std::string error;
+    auto saves = services::open_save_namespace(root, services::SaveNamespaceMode::CreateNew, &error);
+    REQUIRE(saves != nullptr);
+    CHECK(error.empty());
+    CHECK(!services::open_save_namespace(root, services::SaveNamespaceMode::CreateNew, &error));
+    CHECK(error.find("occupied") != std::string::npos);
+    CHECK(!services::open_save_namespace(root, services::SaveNamespaceMode::ReopenSelected, &error));
+    CHECK(error.find("in use") != std::string::npos);
+
+    ipc::registry_reset();
+    services::register_am(saves);
+    REQUIRE(services::register_romfs_service(romfs.path.string(), saves));
+    const auto& user = services::profile();
+    auto fsp = nxsvc::connect("fsp-srv");
+    REQUIRE(fsp.valid());
+    const auto early = fsp.call(51, save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1));
+    CHECK_EQ(early.result, 0x2EE202u);   // before SetCurrentProcess
+    REQUIRE(fsp.call(1, nxsvc::Args().with_pid().u64(0)).ok());
+    // Mount refuses until EnsureSaveData genuinely created the save (no auto-create on open).
+    const auto before = fsp.call(51, save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1));
+    CHECK_EQ(before.result, 0x7D402u);
+    CHECK(unpublished_reply(before));
+
+    auto functions = application_functions();
+    for (const auto& [hi, lo] : {std::pair{uint64_t{0}, uint64_t{0}}, std::pair{user.user_uid_hi ^ 1, user.user_uid_lo}}) {
+        const auto other = functions.call(20, nxsvc::Args().u64(hi).u64(lo));
+        CHECK_EQ(other.result, 0x2EE202u);
+        CHECK(unpublished_reply(other));
+    }
+    CHECK_EQ(functions.call(20, nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo).with_pid()).result,
+             kernel::kInvalidCombination);
+    size_t entries = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(root)) { (void)entry; ++entries; }
+    CHECK_EQ(entries, 2u);   // lock and metadata only: refused requests created nothing
+    for (int pass = 0; pass < 2; ++pass) {   // creation, then the existing save
+        const auto ensure = functions.call(20, nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo));
+        REQUIRE(ensure.ok());
+        CHECK_EQ(ensure.get<uint64_t>(0), 0u);
+    }
+
+    for (const auto& [args, result] : {
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo ^ 1, 1), 0x7D402u},
+             std::pair{save_attr(1, 0x0100000000b5b000ull, user.user_uid_hi, user.user_uid_lo, 1), 0x7D402u},
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 3), 0x177202u},
+             std::pair{save_attr(2, 0, user.user_uid_hi, user.user_uid_lo, 1), 0xFA202u},
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1).with_pid(), 0x2EE202u}}) {
+        const auto refused = fsp.call(51, args);
+        CHECK_EQ(refused.result, result);
+        CHECK(unpublished_reply(refused));
+    }
+    {
+        auto filesystem = mount_account_save(fsp);
+        REQUIRE(filesystem.valid());
+        CHECK_EQ(save_write(filesystem, "/kept", "committed"), 0u);
+        CHECK(filesystem.call(10, nxsvc::Args().buf_x(guest_text("/"), 2)).ok());
+        CHECK_EQ(save_write(filesystem, "/staged", "uncommitted"), 0u);
+        // A second mount shares the live save, as upstream's open volume does.
+        auto shared = mount_account_save(fsp);
+        CHECK_EQ(save_read(shared, "/staged"), "uncommitted");
+    }
+    {   // The last close discarded the uncommitted file.
+        auto filesystem = mount_account_save(fsp);
+        CHECK_EQ(save_read(filesystem, "/kept"), "committed");
+        CHECK_EQ(save_read(filesystem, "/staged"), "<missing>");
+        CHECK_EQ(save_write(filesystem, "/staged", "abandoned"), 0u);
+        ipc::registry_reset();
+        saves.reset();
+        // An open save keeps the namespace locked after its registrations are gone.
+        CHECK(!services::open_save_namespace(root, services::SaveNamespaceMode::ReopenSelected, &error));
+        CHECK(error.find("in use") != std::string::npos);
+    }
+    fsp.close();
+    functions.close();
+
+    saves = services::open_save_namespace(root, services::SaveNamespaceMode::ReopenSelected, &error);
+    REQUIRE(saves != nullptr);
+    services::register_am(saves);
+    REQUIRE(services::register_romfs_service(romfs.path.string(), saves));
+    auto again = nxsvc::connect("fsp-srv");
+    REQUIRE(again.valid());
+    REQUIRE(again.call(1, nxsvc::Args().with_pid().u64(0)).ok());
+    auto reopened = mount_account_save(again);
+    CHECK_EQ(save_read(reopened, "/kept"), "committed");
+    CHECK_EQ(save_read(reopened, "/staged"), "<missing>");
+}
+
+NXTEST(save_namespace_refuses_unselected_unsafe_or_foreign_roots) {
+    Environment env;
+    std::string error;
+    Directory base;
+    const auto open = [&](const std::filesystem::path& path, services::SaveNamespaceMode mode) {
+        return services::open_save_namespace(path.string(), mode, &error) != nullptr;
+    };
+    const auto create = services::SaveNamespaceMode::CreateNew;
+    const auto reopen = services::SaveNamespaceMode::ReopenSelected;
+    {
+        SaveProfile title;
+        CHECK(!services::open_save_namespace("relative/save", create, &error));
+        CHECK(!open(base.path / "missing" / "save", create));
+        CHECK(!std::filesystem::exists(base.path / "missing"));
+        std::filesystem::create_directory_symlink(base.path, base.path / "link");
+        CHECK(!open(base.path / "link" / "save", create));
+        CHECK(!std::filesystem::exists(base.path / "save"));
+        CHECK(!open(base.path / "absent", reopen));
+        CHECK(!std::filesystem::exists(base.path / "absent"));
+        std::filesystem::create_directory(base.path / "occupied");
+        CHECK(!open(base.path / "occupied", create));
+        CHECK(!open(base.path / "occupied", reopen));   // not created by this API
+
+        const auto real = base.path / "real";
+        REQUIRE(open(real, create));
+        std::filesystem::create_directory_symlink(real, base.path / "alias");
+        CHECK(!open(base.path / "alias", reopen));
+        std::filesystem::permissions(real, std::filesystem::perms::group_read | std::filesystem::perms::group_exec,
+                                     std::filesystem::perm_options::add);
+        CHECK(!open(real, reopen));
+        std::filesystem::permissions(real, std::filesystem::perms::owner_all);
+        { std::ofstream(real / "imported.bin") << "unknown"; }
+        CHECK(!open(real, reopen));
+        CHECK(error.find("unknown, unsafe") != std::string::npos);
+        std::filesystem::remove(real / "imported.bin");
+        const auto meta = real / "nxrt-save-v1.meta";
+        const auto original = read_file(meta);
+        { std::ofstream(meta, std::ios::app) << " "; }
+        CHECK(!open(real, reopen));
+        CHECK(error.find("malformed") != std::string::npos);
+        { std::ofstream(meta, std::ios::trunc).write(reinterpret_cast<const char*>(original.data()), original.size()); }
+        REQUIRE(open(real, reopen));
+    }
+    SaveProfile other_title("0x0100000000b5b000");
+    CHECK(!open(base.path / "real", reopen));
+    CHECK(error.find("another title or user") != std::string::npos);
+    config_set("title", "account_save_size", "0");
+    services::profile_reload();
+    CHECK(!open(base.path / "zero", create));
+    CHECK(!std::filesystem::exists(base.path / "zero"));
 }
 
 NXTEST(misc_empty_databases_no_devices_and_backup_settings) {

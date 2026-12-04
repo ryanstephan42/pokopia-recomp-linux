@@ -58,6 +58,14 @@ void register_audio_out();   void audio_out_reset();   // audio_out.cpp   audout
 std::shared_ptr<ipc::Service> audio_out_manager();   std::shared_ptr<ipc::Service> audio_in_manager();   // for aud:u (Switch 2)
 void register_vi_nv();       void vi_nv_reset();       // vi_nv.cpp       vi:u (vi:m, vi:s), nvdrv (nvdrv:a, nvdrv:s)
 
+#ifndef _WIN32
+// synthetic_save.cpp: the opt-in account save namespace behind AM EnsureSaveData and fsp-srv OpenSaveDataFileSystem.
+uint32_t save_namespace_ensure(const std::shared_ptr<SaveNamespace>& saves, uint64_t uid_hi, uint64_t uid_lo);
+// `attr` is the 0x40-byte SaveDataAttribute; on success *out is the account save's IFileSystem.
+uint32_t save_namespace_mount(const std::shared_ptr<SaveNamespace>& saves, uint8_t space, const uint8_t* attr,
+                              std::shared_ptr<ipc::Service>* out);
+#endif
+
 // album.cpp: caps:su (photos saved as PNG into the album folder), registered by register_misc().
 std::shared_ptr<ipc::Service> make_screenshot_app();
 // The album folder: [album] dir (default "album"), relative to the exe on Windows, the working directory on POSIX.

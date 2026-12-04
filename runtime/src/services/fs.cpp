@@ -843,7 +843,9 @@ uint32_t account_save_size(uint64_t uid_hi, uint64_t uid_lo, int64_t* size, int6
 
 #else
 
-bool register_romfs_service(const std::string& directory) {
+bool register_romfs_service(const std::string& directory) { return register_romfs_service(directory, nullptr); }
+
+bool register_romfs_service(const std::string& directory, std::shared_ptr<SaveNamespace> saves) {
     if (!stdfs::path(directory).is_absolute()) {
         NXLOG_E("fs", "Read-only RomFS registration requires an explicit absolute directory");
         return false;
@@ -858,7 +860,7 @@ bool register_romfs_service(const std::string& directory) {
         NXLOG_E("fs", "Read-only RomFS exceeds the IStorage signed size range");
         return false;
     }
-    add("fsp-srv", [image] {
+    add("fsp-srv", [image, saves] {
         auto service = std::make_shared<Service>("fsp-srv");
         auto initialized = std::make_shared<std::atomic_bool>(false);
         service->add_cmd(1, "SetCurrentProcess", [initialized](Request& req, Response&) -> uint32_t {
@@ -878,6 +880,26 @@ bool register_romfs_service(const std::string& directory) {
             rsp.push_object(make_storage_rom(image));
             return 0;
         });
+        if (saves) {
+            // Only the selected namespace's account save; other spaces, types and save commands stay unregistered or refused.
+            service->add_cmd(51, "OpenSaveDataFileSystem", [saves, initialized](Request& req, Response& rsp) -> uint32_t {
+                if (!initialized->load()) {
+                    NXLOG_W("fs", "OpenSaveDataFileSystem before SetCurrentProcess");
+                    return fs::rc::kInvalidArgument;
+                }
+                // u8 SaveDataSpaceId, padding, then the 0x40-byte SaveDataAttribute at 8; no PID, handles or buffers.
+                if (req.in_size < 0x48 || req.has_pid || !req.in_copy.empty() || !req.in_move.empty() || !req.in_services.empty() ||
+                    !req.a.empty() || !req.b.empty() || !req.w.empty() || !req.x.empty() || !req.c.empty()) {
+                    NXLOG_W("fs", "OpenSaveDataFileSystem takes only a space id and save attribute");
+                    return fs::rc::kInvalidArgument;
+                }
+                std::shared_ptr<Service> filesystem;
+                const uint32_t result = save_namespace_mount(saves, req.arg<uint8_t>(0), req.in + 8, &filesystem);
+                if (result) return result;
+                rsp.push_object(filesystem);
+                return 0;
+            });
+        }
         service->add_cmd(1004, "SetGlobalAccessLogMode", [initialized](Request& req, Response&) -> uint32_t {
             if (!initialized->load() || req.in_size < sizeof(uint32_t)) {
                 NXLOG_W("fs", "SetGlobalAccessLogMode requires an initialized process and four-byte mode");
@@ -901,8 +923,9 @@ bool register_romfs_service(const std::string& directory) {
         return service;
     });
     const auto stats = image->stats();
-    NXLOG_I("fs", "Read-only RomFS registered: %u files, %u directories, %llu data bytes",
-            stats.files, stats.dirs, static_cast<unsigned long long>(stats.data_bytes));
+    NXLOG_I("fs", "Read-only RomFS registered: %u files, %u directories, %llu data bytes%s",
+            stats.files, stats.dirs, static_cast<unsigned long long>(stats.data_bytes),
+            saves ? "; selected account save namespace" : "");
     return true;
 }
 

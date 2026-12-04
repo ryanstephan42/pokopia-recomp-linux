@@ -242,11 +242,56 @@ handles; the source itself must remain readable, but app-private roots do not
 require listing protected parents such as Android's `/data`.
 Access-log queries report the real disabled policy;
 setting mode zero is idempotent, while enabled destinations fail explicitly.
-Both require the initialized process session. Saves, writable filesystems,
-indexed/other-program mounts and `OperateRange` remain explicitly unsupported;
-the Windows service registrations are unchanged. Registration scans the named
+Both require the initialized process session. By default, saves, writable
+filesystems, indexed/other-program mounts and `OperateRange` remain explicitly
+unsupported; the Windows service registrations are unchanged. Registration scans the named
 tree, so callers must obtain access authorization before invoking it with real
 assets. No ROMFS is bundled in either APK or automatically loaded on a phone.
+
+Save access is a separate opt-in. The default `register_am()` and
+`register_romfs_service(dir)` keep no save access: AM EnsureSaveData20 is
+NotImplemented and `fsp-srv`51 stays unregistered. An embedding may call
+`open_save_namespace(absolute_root, mode, &error)` and pass the same returned
+handle to `register_am(saves)` and `register_romfs_service(dir, saves)`.
+Only the caller names the root. There is no environment, desktop or user-directory
+discovery, and no import. The namespace binds the already-configured
+`services::profile()` title (save owner or program id), launch UID and
+`account_save_size`/journal; it never changes that identity.
+- `CreateNew` atomically `mkdir`s a fresh0700 root, rejecting any existing
+  path; its parent must already exist without symlinks. It takes an exclusive
+  `flock` lock file and durably publishes exact identity metadata. The account
+  bundle itself is only created by EnsureSaveData.
+- `ReopenSelected` opens only that same root. It requires the same lock to be
+  free and metadata that regenerates byte-for-byte. Any other title/UID,
+  malformed or unfinished state, unknown entries, symlinks, non-private modes or
+  a size outside1..256MiB fail closed. A mid-creation failure is not rolled back;
+  it leaves the root unopenable, never silently adopted.
+- The handle owns the lock for its lifetime, together with any live filesystem.
+
+With a namespace, EnsureSaveData20 (16B UID, no PID/buffers/handles/objects)
+creates or checks the configured user's durable empty account bundle. It then
+returns upstream's required size `u64 0`; real I/O errors propagate. A null or
+other UID is InvalidArgument, a deviation from upstream, which creates a save
+for any UID. `fsp-srv`51 (initialized session, ≥0x48B, no descriptors) mounts
+only type1 (account) saves, for appid0 or the current program and the
+configured UID. Rank/index/system id are ignored, as in upstream's key.
+- The SDK mounts space1. As in upstream, the space id is not part of the key,
+  except that SD-card spaces2/4 return SdCardNoDevice.
+- Other types return NotImplemented; upstream auto-creates device saves.
+- Other users or programs return TargetNotFound.
+- Mount never auto-creates, a deviation from upstream PC open-time creation that
+  the observed Ensure→mount order makes unnecessary.
+Concurrent mounts share one live store, like upstream's weak volume. Writes
+become durable only on IFileSystem Commit (an atomic pending→bundle rename plus
+fsync). Dropping the last mount discards uncommitted changes. The store reuses
+the hardened synthetic bundle engine, which keeps the whole bundle in memory
+and rewrites it per commit. Journal size is recorded, not enforced, as
+upstream. Its entry limit is4096. CreateFile rejects nonzero options.
+IFileSystem commands beyond13, IFile5/6 and every other `fsp-srv` save command
+remain refused because none is source-established after this mount.
+These rules are only exercised by owned synthetic fixtures. Real guest save
+creation and reopen in a selected namespace are an integration milestone, not
+established by these tests.
 
 The probe checks every existing independent fixture in
 `runtime/tests/data/hipc_vectors.h`: decoded fields, byte-for-byte encoding,

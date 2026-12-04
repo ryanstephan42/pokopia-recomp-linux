@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -23,12 +25,21 @@ using ipc::Request;
 using ipc::Response;
 using ipc::Service;
 namespace rc = fs::rc;
-constexpr uint64_t capacity = 1024 * 1024;
-constexpr size_t max_entries = 128, max_path = 0x300;
-constexpr const char* bundle_name = "synthetic-v1.bundle";
-constexpr const char* pending_name = "synthetic-v1.pending";
-constexpr const char* lock_name = "synthetic-v1.lock";
-constexpr std::array<uint8_t, 16> magic = {'N','X','R','T','-','S','Y','N','T','H','-','S','A','V','E',1};
+constexpr size_t max_path = 0x300;
+// One durable bundle per dedicated directory. The synthetic fs-test store and the opt-in account
+// save namespace share this engine and differ only in limits, names and bundle magic.
+struct Format {
+    uint64_t capacity;
+    size_t max_entries;
+    std::array<uint8_t, 16> magic;
+    std::string label, bundle, pending, lock, meta;   // meta: an extra private file the root may hold
+};
+const Format& synthetic_format() {
+    static const Format format{1024 * 1024, 128,
+        {'N','X','R','T','-','S','Y','N','T','H','-','S','A','V','E',1}, "synthetic v1",
+        "synthetic-v1.bundle", "synthetic-v1.pending", "synthetic-v1.lock", ""};
+    return format;
+}
 struct Fd {
     int n = -1;
     explicit Fd(int value = -1) : n(value) {}
@@ -37,11 +48,12 @@ struct Fd {
     Fd& operator=(const Fd&) = delete;
 };
 [[noreturn]] void fail(const char* step) {
-    throw std::runtime_error(std::string("synthetic save: ") + step);
+    throw std::runtime_error(std::string("save store: ") + step);
 }
+[[noreturn]] void fail(const std::string& step) { fail(step.c_str()); }
 [[noreturn]] void fail_errno(const char* step) {
     const int code = errno;
-    throw std::runtime_error(std::string("synthetic save: ") + step
+    throw std::runtime_error(std::string("save store: ") + step
         + " (errno=" + std::to_string(code) + ": " + std::strerror(code) + ")");
 }
 bool private_stat(const struct stat& st, bool directory) {
@@ -81,41 +93,53 @@ void put(std::vector<uint8_t>& out, uint64_t v, unsigned bytes) {
     for (unsigned i = 0; i < bytes; ++i) out.push_back(static_cast<uint8_t>(v >> (8 * i)));
 }
 struct Node { bool dir; std::vector<uint8_t> data; };
+// Only the format's own private names may exist in a dedicated root; anything else fails closed.
+void inspect_root(int root, const Format& format) {
+    struct stat st{};
+    if (fstat(root, &st)) fail_errno("stat private root");
+    if (!private_stat(st, true)) fail("root is no longer private");
+    Fd scan(openat(root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (scan.n < 0) fail_errno("open root for validation");
+    DIR* dir = fdopendir(dup(scan.n));
+    if (!dir) fail("list root");
+    bool bad = false;
+    errno = 0;
+    while (auto* entry = readdir(dir)) {
+        const std::string name(entry->d_name);
+        if (name == "." || name == "..") continue;
+        const bool known = name == format.bundle || name == format.lock || (!format.meta.empty() && name == format.meta);
+        if (!known || fstatat(root, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) ||
+            !private_stat(st, false) || (name == format.lock && st.st_size != 0)) {
+            bad = true;
+            break;
+        }
+    }
+    const int scan_error = errno;
+    closedir(dir);
+    if (bad || scan_error) fail("unknown, unsafe or unfinished state in dedicated root");
+}
 struct Store {
     Fd root, lock;
+    const Format format;
+    std::shared_ptr<void> owner;   // a namespace store keeps its namespace, and so the root lock, alive
     std::mutex mu;
     std::map<std::string, std::shared_ptr<Node>> tree;
-    bool poisoned = false;
+    bool poisoned = false, existed = false;
     uint64_t used() const {
         uint64_t n = 0;
         for (const auto& [p, node] : tree) { (void)p; n += node->data.size(); }
         return n;
     }
-    void inspect() const {
-        struct stat st{};
-        if (fstat(root.n, &st)) fail_errno("stat private root");
-        if (!private_stat(st, true)) fail("root is no longer private");
-        Fd scan(openat(root.n, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-        if (scan.n < 0) fail_errno("open root for validation");
-        DIR* dir = fdopendir(dup(scan.n));
-        if (!dir) fail("list root");
-        bool bad = false;
-        errno = 0;
-        while (auto* entry = readdir(dir)) {
-            const std::string name(entry->d_name);
-            if (name == "." || name == "..") continue;
-            if ((name != bundle_name && name != lock_name) ||
-                fstatat(root.n, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) ||
-                !private_stat(st, false) || (name == lock_name && st.st_size != 0)) {
-                bad = true;
-                break;
-            }
-        }
-        const int scan_error = errno;
-        closedir(dir);
-        if (bad || scan_error) fail("unknown, unsafe or unfinished state in dedicated root");
+    void inspect() const { inspect_root(root.n, format); }
+    // Namespace store: the namespace already opened, validated and locked this root; the store keeps its own duplicate.
+    Store(int namespace_root, Format f, std::shared_ptr<void> keep)
+        : root(fcntl(namespace_root, F_DUPFD_CLOEXEC, 0)), format(std::move(f)), owner(std::move(keep)) {
+        if (root.n < 0) fail_errno("duplicate namespace root");
+        inspect();
+        load();
     }
-    explicit Store(const std::string& directory) {
+    // Synthetic fs-test store: walks and creates its dedicated root and takes its own lock.
+    explicit Store(const std::string& directory) : format(synthetic_format()) {
         if (!valid_path(directory) || directory == "/") fail("explicit absolute normalized root required");
         Fd current(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC));
         if (current.n < 0) fail_errno("open root anchor");
@@ -151,25 +175,32 @@ struct Store {
         root.n = current.n;
         current.n = -1;
         inspect();
-        lock.n = openat(root.n, lock_name, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+        lock.n = openat(root.n, format.lock.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
         struct stat st{};
         if (lock.n < 0 || fstat(lock.n, &st) || !private_stat(st, false) || st.st_size != 0)
             fail("unsafe lock");
         if (flock(lock.n, LOCK_EX | LOCK_NB)) fail("exclusive process lock unavailable");
         inspect();
+        load();
+    }
+    void load() {
+        const auto capacity = format.capacity;
+        const auto& magic = format.magic;
+        struct stat st{};
         tree["/"] = std::make_shared<Node>(Node{true, {}});
-        Fd in(openat(root.n, bundle_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        Fd in(openat(root.n, format.bundle.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
         if (in.n < 0) {
             if (errno == ENOENT) return;
             fail("open bundle");
         }
+        existed = true;
         if (fstat(in.n, &st) || !private_stat(st, false) || st.st_size < 28 ||
-            static_cast<uint64_t>(st.st_size) > capacity + max_entries * (max_path + 16) + 32)
+            static_cast<uint64_t>(st.st_size) > capacity + format.max_entries * (max_path + 16) + 32)
             fail("unsafe or oversized bundle");
         std::vector<uint8_t> bytes(static_cast<size_t>(st.st_size));
         size_t pos = 0;
         while (pos < bytes.size()) {
-            // Identify the synthetic header before reading the rest of a
+            // Identify the format's header before reading the rest of a
             // pre-existing file, even when its filename and metadata are safe.
             const auto limit = pos < magic.size() ? magic.size() : bytes.size();
             auto n = ::read(in.n, bytes.data() + pos, limit - pos);
@@ -177,7 +208,7 @@ struct Store {
             if (n <= 0) fail("read bundle");
             pos += static_cast<size_t>(n);
             if (pos == magic.size() && !std::equal(magic.begin(), magic.end(), bytes.begin()))
-                fail("not a synthetic v1 bundle");
+                fail("not a " + format.label + " bundle");
         }
         pos = 0;
         auto take = [&](unsigned count) {
@@ -191,7 +222,7 @@ struct Store {
         if (expected != checksum(bytes.data(), bytes.size() - 8)) fail("bundle checksum mismatch");
         pos = magic.size();
         const auto count = take(4);
-        if (count > max_entries) fail("bundle entry limit");
+        if (count > format.max_entries) fail("bundle entry limit");
         std::string previous;
         for (uint64_t i = 0; i < count; ++i) {
             const auto kind = take(1), len = take(2), size = take(8);
@@ -220,7 +251,7 @@ struct Store {
             NXLOG_E("fs.synthetic", "commit validation failed: %s", error.what());
             return rc::kGenericFailure;
         }
-        std::vector<uint8_t> bytes(magic.begin(), magic.end());
+        std::vector<uint8_t> bytes(format.magic.begin(), format.magic.end());
         put(bytes, tree.size() - 1, 4);
         for (const auto& [path, node] : tree) {
             if (path == "/") continue;
@@ -231,7 +262,7 @@ struct Store {
             bytes.insert(bytes.end(), node->data.begin(), node->data.end());
         }
         put(bytes, checksum(bytes.data(), bytes.size()), 8);
-        Fd out(openat(root.n, pending_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        Fd out(openat(root.n, format.pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
         if (out.n < 0) return rc::kGenericFailure;
         bool good = true;
         size_t pos = 0;
@@ -245,8 +276,8 @@ struct Store {
         const int close_result = ::close(out.n);
         out.n = -1;
         if (close_result) good = false;
-        if (!good || renameat(root.n, pending_name, root.n, bundle_name)) {
-            if (unlinkat(root.n, pending_name, 0) || fsync(root.n)) poisoned = true;
+        if (!good || renameat(root.n, format.pending.c_str(), root.n, format.bundle.c_str())) {
+            if (unlinkat(root.n, format.pending.c_str(), 0) || fsync(root.n)) poisoned = true;
             return rc::kGenericFailure;
         }
         // A directory fsync failure is an indeterminate commit, never success.
@@ -254,9 +285,10 @@ struct Store {
         return 0;
     }
     uint32_t create(const std::string& path, bool dir, int64_t size) {
+        const auto capacity = format.capacity;
         if (path == "/" || tree.contains(path)) return rc::kPathAlreadyExists;
         if (size < 0 || uint64_t(size) > capacity || uint64_t(size) > capacity - used()) return rc::kOutOfRange;
-        if (tree.size() - 1 >= max_entries) return rc::kOutOfRange;
+        if (tree.size() - 1 >= format.max_entries) return rc::kOutOfRange;
         auto it = tree.find(parent(path));
         if (it == tree.end() || !it->second->dir) return rc::kPathNotFound;
         tree[path] = std::make_shared<Node>(Node{dir, std::vector<uint8_t>(size)});
@@ -301,9 +333,10 @@ class File final : public fs::VFile {
     std::shared_ptr<Store> store;
     std::shared_ptr<Node> node;
     uint32_t mode;
+    uint64_t capacity;
 public:
     File(std::shared_ptr<Store> s, std::shared_ptr<Node> n, uint32_t m)
-        : store(std::move(s)), node(std::move(n)), mode(m) {}
+        : store(std::move(s)), node(std::move(n)), mode(m), capacity(store->format.capacity) {}
     uint32_t read(int64_t offset, void* dst, uint64_t size, uint64_t* got) override {
         std::lock_guard guard(store->mu);
         *got = 0;
@@ -359,9 +392,9 @@ bool path_arg(Request& req, size_t index, std::string& path) {
     path.assign(p, end);
     return valid_path(path);
 }
-std::shared_ptr<Service> file_service(std::shared_ptr<fs::VFile> file) {
-    return make_iface("nn::fssrv::sf::IFile", [file](Service& s) {
-        s.add_cmd(0, "Read", [file](Request& req, Response& rsp) -> uint32_t {
+std::shared_ptr<Service> file_service(std::shared_ptr<fs::VFile> file, uint64_t capacity) {
+    return make_iface("nn::fssrv::sf::IFile", [file, capacity](Service& s) {
+        s.add_cmd(0, "Read", [file, capacity](Request& req, Response& rsp) -> uint32_t {
             if (req.in_size < 24) return rc::kInvalidArgument;
             const auto b = req.out_buf(0);
             const auto size = req.arg<uint64_t>(16);
@@ -378,7 +411,7 @@ std::shared_ptr<Service> file_service(std::shared_ptr<fs::VFile> file) {
             rsp.push(got);
             return 0;
         });
-        s.add_cmd(1, "Write", [file](Request& req, Response&) -> uint32_t {
+        s.add_cmd(1, "Write", [file, capacity](Request& req, Response&) -> uint32_t {
             if (req.in_size < 24 || (req.arg<uint32_t>(0) & ~1u)) return rc::kInvalidArgument;
             const auto b = req.in_buf(0);
             const auto size = req.arg<uint64_t>(16);
@@ -442,6 +475,7 @@ std::shared_ptr<Service> filesystem_service(std::shared_ptr<Store> store) {
         for (uint32_t command = 0; command <= 13; ++command) {
             s.add_cmd(command, "SyntheticSave", [store, command](Request& req, Response& rsp) -> uint32_t {
                 std::lock_guard guard(store->mu);
+                const auto capacity = store->format.capacity;
                 std::string p, to;
                 if (command != 10 && !path_arg(req, 0, p)) return rc::kInvalidArgument;
                 if ((command == 5 || command == 6) && !path_arg(req, 1, to)) return rc::kInvalidArgument;
@@ -465,7 +499,7 @@ std::shared_ptr<Service> filesystem_service(std::shared_ptr<Store> store) {
                     if (!(mode & 3) || (mode & ~7u) || ((mode & 4) && !(mode & 2))) return rc::kInvalidArgument;
                     const auto it = store->tree.find(p);
                     if (it == store->tree.end() || it->second->dir) return rc::kPathNotFound;
-                    rsp.push_object(file_service(std::make_shared<File>(store, it->second, mode)));
+                    rsp.push_object(file_service(std::make_shared<File>(store, it->second, mode), capacity));
                     return 0;
                 }
                 case 9: {
@@ -493,7 +527,222 @@ std::shared_ptr<Service> filesystem_service(std::shared_ptr<Store> store) {
         }
     });
 }
+constexpr uint64_t max_account_save = 256ull * 1024 * 1024;   // whole-bundle in-memory backend bound (port policy)
+constexpr size_t max_account_entries = 4096;
+constexpr const char* namespace_lock = "nxrt-save-v1.lock";
+constexpr const char* namespace_meta = "nxrt-save-v1.meta";
+constexpr const char* namespace_meta_pending = "nxrt-save-v1.meta.pending";
+std::string uid_hex(uint64_t hi, uint64_t lo) {
+    // Upstream save keys spell the Uid's 16 bytes in memory order (fs.cpp save_key: account/<hex>).
+    uint8_t raw[16];
+    std::memcpy(raw, &hi, 8);
+    std::memcpy(raw + 8, &lo, 8);
+    std::string text;
+    char byte[3];
+    for (const auto b : raw) {
+        std::snprintf(byte, sizeof byte, "%02x", b);
+        text += byte;
+    }
+    return text;
+}
+std::string meta_text(uint64_t program_id, uint64_t owner_id, const std::string& uid, uint64_t size, uint64_t journal) {
+    char text[256];
+    std::snprintf(text, sizeof text,
+        "nxrt-save-namespace-v1\nprogram_id=%016llx\nowner_id=%016llx\nuid=%s\nsize=%llu\njournal=%llu\n",
+        static_cast<unsigned long long>(program_id), static_cast<unsigned long long>(owner_id), uid.c_str(),
+        static_cast<unsigned long long>(size), static_cast<unsigned long long>(journal));
+    return text;
+}
+// Walks every component of an absolute normalized path without following symlinks; returns the parent directory of the last one.
+int open_parent_directory(const std::string& path, std::string* name) {
+    Fd current(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC));
+    if (current.n < 0) fail_errno("open root anchor");
+    size_t start = 1;
+    for (;;) {
+        const auto end = path.find('/', start);
+        if (end == std::string::npos) {
+            *name = path.substr(start);
+            const int parent_fd = openat(current.n, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (parent_fd < 0) fail_errno("open namespace parent");
+            return parent_fd;
+        }
+        Fd next(openat(current.n, path.substr(start, end - start).c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (next.n < 0) fail_errno("open existing namespace parent without symlinks");
+        struct stat st{};
+        if (fstat(next.n, &st)) fail_errno("stat namespace parent component");
+        if (!S_ISDIR(st.st_mode)) fail("non-directory namespace parent component");
+        std::swap(current.n, next.n);
+        start = end + 1;
+    }
+}
+void write_durably(int root, const char* pending, const char* name, const std::string& bytes) {
+    Fd out(openat(root, pending, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (out.n < 0) fail_errno("create pending namespace metadata");
+    size_t pos = 0;
+    while (pos < bytes.size()) {
+        const auto n = ::write(out.n, bytes.data() + pos, bytes.size() - pos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) fail_errno("write namespace metadata");
+        pos += static_cast<size_t>(n);
+    }
+    if (fsync(out.n)) fail_errno("persist namespace metadata");
+    const int closed = ::close(out.n);
+    out.n = -1;
+    if (closed) fail_errno("close namespace metadata");
+    if (renameat(root, pending, root, name)) fail_errno("publish namespace metadata");
+    if (fsync(root)) fail_errno("persist namespace root");
+}
 } // namespace
+
+// One explicitly selected account save namespace: the root directory and its exclusive lock, held until the last reference drops.
+class SaveNamespace {
+public:
+    Fd root, lock;
+    uint64_t program_id = 0, owner_id = 0, uid_hi = 0, uid_lo = 0, size = 0, journal = 0;
+    std::mutex mu;
+    std::weak_ptr<void> live;   // the mounted store, shared by every open IFileSystem like upstream's live save volume
+    Format format() const {
+        const auto uid = uid_hex(uid_hi, uid_lo);
+        return Format{size, max_account_entries,
+            {'N','X','R','T','-','A','C','C','T','-','S','A','V','E','-',1}, "account save v1",
+            "account-" + uid + ".bundle", "account-" + uid + ".pending", namespace_lock, namespace_meta};
+    }
+};
+
+std::shared_ptr<SaveNamespace> open_save_namespace(const std::string& absolute_root, SaveNamespaceMode mode, std::string* error) {
+    try {
+        if (!valid_path(absolute_root) || absolute_root == "/") fail("explicit absolute normalized namespace root required");
+        const auto& title = profile();
+        if (!title.program_id) fail("a configured title is required");
+        if (!title.user_uid_hi && !title.user_uid_lo) fail("a configured user is required");
+        auto ns = std::make_shared<SaveNamespace>();
+        ns->program_id = title.program_id;
+        ns->owner_id = title.save_data_owner_id ? title.save_data_owner_id : title.program_id;
+        ns->uid_hi = title.user_uid_hi;
+        ns->uid_lo = title.user_uid_lo;
+        ns->size = title.account_save_size;
+        ns->journal = title.account_save_journal;
+        std::string name;
+        Fd parent(open_parent_directory(absolute_root, &name));
+        if (mode == SaveNamespaceMode::CreateNew) {
+            if (!ns->size || ns->size > max_account_save) fail("account save size outside the supported policy");
+            if (mkdirat(parent.n, name.c_str(), 0700)) {
+                if (errno == EEXIST) fail("namespace root is occupied; create-new requires a fresh root");
+                fail_errno("create namespace root");
+            }
+            if (fsync(parent.n)) fail_errno("persist namespace root creation");
+        }
+        ns->root.n = openat(parent.n, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (ns->root.n < 0) fail_errno("open namespace root without symlinks");
+        const auto format = ns->format();
+        struct stat st{};
+        if (mode == SaveNamespaceMode::CreateNew) {
+            inspect_root(ns->root.n, format);
+            ns->lock.n = openat(ns->root.n, namespace_lock, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (ns->lock.n < 0) fail_errno("create namespace lock");
+            if (flock(ns->lock.n, LOCK_EX | LOCK_NB)) fail("namespace is in use");
+            write_durably(ns->root.n, namespace_meta_pending, namespace_meta,
+                meta_text(ns->program_id, ns->owner_id, uid_hex(ns->uid_hi, ns->uid_lo), ns->size, ns->journal));
+            inspect_root(ns->root.n, format);
+        } else {
+            inspect_root(ns->root.n, format);
+            ns->lock.n = openat(ns->root.n, namespace_lock, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (ns->lock.n < 0) fail_errno("open namespace lock");
+            if (fstat(ns->lock.n, &st) || !private_stat(st, false) || st.st_size != 0) fail("unsafe namespace lock");
+            if (flock(ns->lock.n, LOCK_EX | LOCK_NB)) fail("namespace is in use");
+            inspect_root(ns->root.n, format);
+            Fd in(openat(ns->root.n, namespace_meta, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+            if (in.n < 0) fail_errno("open namespace metadata");
+            if (fstat(in.n, &st) || !private_stat(st, false) || st.st_size <= 0 || st.st_size > 512)
+                fail("unsafe namespace metadata");
+            std::string text(static_cast<size_t>(st.st_size), '\0');
+            size_t pos = 0;
+            while (pos < text.size()) {
+                const auto n = ::read(in.n, text.data() + pos, text.size() - pos);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) fail("read namespace metadata");
+                pos += static_cast<size_t>(n);
+            }
+            unsigned long long program_id = 0, owner_id = 0, size = 0, journal = 0;
+            char uid[33] = {};
+            if (std::sscanf(text.c_str(), "nxrt-save-namespace-v1 program_id=%16llx owner_id=%16llx uid=%32[0-9a-f] size=%20llu journal=%20llu",
+                    &program_id, &owner_id, uid, &size, &journal) != 5
+                || meta_text(program_id, owner_id, uid, size, journal) != text)
+                fail("malformed namespace metadata");
+            if (program_id != ns->program_id || owner_id != ns->owner_id || uid != uid_hex(ns->uid_hi, ns->uid_lo))
+                fail("namespace belongs to another title or user");
+            if (!size || size > max_account_save) fail("recorded account save size outside the supported policy");
+            ns->size = size;
+            ns->journal = journal;
+            Store validate(ns->root.n, ns->format(), nullptr);
+        }
+        NXLOG_I("fs.save", "account save namespace %s (%llu bytes)",
+                mode == SaveNamespaceMode::CreateNew ? "created" : "reopened", static_cast<unsigned long long>(ns->size));
+        if (error) error->clear();
+        return ns;
+    } catch (const std::exception& e) {
+        NXLOG_E("fs.save", "save namespace unavailable: %s", e.what());
+        if (error) *error = e.what();
+        return nullptr;
+    }
+}
+
+uint32_t save_namespace_ensure(const std::shared_ptr<SaveNamespace>& ns, uint64_t uid_hi, uint64_t uid_lo) {
+    if ((!uid_hi && !uid_lo) || uid_hi != ns->uid_hi || uid_lo != ns->uid_lo) {
+        NXLOG_W("fs.save", "EnsureSaveData: only the configured user's account save is in this namespace");
+        return rc::kInvalidArgument;
+    }
+    try {
+        std::lock_guard guard(ns->mu);
+        if (!ns->live.expired()) return 0;
+        Store store(ns->root.n, ns->format(), nullptr);
+        if (store.existed) return 0;
+        // Creation is a durable empty commit; a failure leaves no bundle, so mounting still refuses.
+        const auto result = store.commit();
+        if (!result) NXLOG_I("fs.save", "account save created");
+        return result;
+    } catch (const std::exception& e) {
+        NXLOG_E("fs.save", "EnsureSaveData failed: %s", e.what());
+        return rc::kGenericFailure;
+    }
+}
+
+uint32_t save_namespace_mount(const std::shared_ptr<SaveNamespace>& ns, uint8_t space, const uint8_t* attr,
+                              std::shared_ptr<ipc::Service>* out) {
+    // SaveDataAttribute: program id, Uid, system save id, type, rank, index (upstream fs.cpp parse_attr).
+    if (space == 2 || space == 4) return rc::kPortSdCardNoDevice;
+    uint64_t program_id = 0, uid_hi = 0, uid_lo = 0;
+    std::memcpy(&program_id, attr, 8);
+    std::memcpy(&uid_hi, attr + 8, 8);
+    std::memcpy(&uid_lo, attr + 16, 8);
+    if (attr[32] != 1) {
+        NXLOG_W("fs.save", "OpenSaveDataFileSystem: save data type %u is unavailable", attr[32]);
+        return rc::kNotImplemented;
+    }
+    if ((program_id && program_id != ns->program_id) || uid_hi != ns->uid_hi || uid_lo != ns->uid_lo) {
+        NXLOG_I("fs.save", "OpenSaveDataFileSystem: no such save data");
+        return rc::kTargetNotFound;
+    }
+    try {
+        std::lock_guard guard(ns->mu);
+        auto store = std::static_pointer_cast<Store>(ns->live.lock());
+        if (!store) {
+            store = std::make_shared<Store>(ns->root.n, ns->format(), ns);
+            if (!store->existed) {
+                NXLOG_I("fs.save", "OpenSaveDataFileSystem: account save not created yet (EnsureSaveData first)");
+                return rc::kTargetNotFound;
+            }
+        }
+        auto filesystem = filesystem_service(store);
+        ns->live = store;
+        *out = std::move(filesystem);
+        return 0;
+    } catch (const std::exception& e) {
+        NXLOG_E("fs.save", "OpenSaveDataFileSystem failed: %s", e.what());
+        return rc::kGenericFailure;
+    }
+}
+
 bool register_synthetic_save_service(const std::string& directory, std::string* error) {
     try {
         if (ipc::has_service("fs-test")) fail("fs-test already registered");

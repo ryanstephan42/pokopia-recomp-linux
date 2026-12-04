@@ -35,6 +35,8 @@
 
 namespace nxrt::services {
 
+class SaveNamespace;   // opt-in POSIX account save namespace (services.h); never set on Windows
+
 namespace {
 
 using Bytes = std::vector<uint8_t>;
@@ -1520,8 +1522,8 @@ Language desired_language() {
 }
 
 // IApplicationFunctions: launch parameters, save data sizes, the language and display version, and the events that never fire.
-ServicePtr make_application_functions() {
-    return make_iface("IApplicationFunctions", [](Service& s) {
+ServicePtr make_application_functions(std::shared_ptr<SaveNamespace> saves) {
+    return make_iface("IApplicationFunctions", [saves](Service& s) {
         s.add_cmd(1, "PopLaunchParameter", [](Request& req, Response& rsp) -> uint32_t {
             const uint32_t kind = req.arg<uint32_t>(0);
             if (kind == kLaunchParamUserChannel) {
@@ -1551,8 +1553,9 @@ ServicePtr make_application_functions() {
             return kNoData;
         });
         // EnsureSaveData(Uid) -> u64 required size: the account save data of the title, created when it is missing.
-        s.add_cmd(20, "EnsureSaveData", [](Request& req, Response& rsp) -> uint32_t {
+        s.add_cmd(20, "EnsureSaveData", [saves](Request& req, Response& rsp) -> uint32_t {
 #ifdef _WIN32
+            (void)saves;
             const uint64_t hi = req.arg<uint64_t>(0);   // Uid in memory order: first u64 = hi
             const uint64_t lo = req.arg<uint64_t>(8);
             bool created = false;
@@ -1560,10 +1563,21 @@ ServicePtr make_application_functions() {
             rsp.push<uint64_t>(0);   // nothing is missing: the space and the save are there
             return rc;
 #else
-            (void)req;
-            (void)rsp;
-            NXLOG_W("am", "EnsureSaveData: not implemented by the POSIX backend; no save access");
-            return kernel::kNotImplemented;
+            if (!saves) {
+                NXLOG_W("am", "EnsureSaveData: no save namespace was selected; no save access");
+                return kernel::kNotImplemented;
+            }
+            // Uid (16 bytes, first u64 = hi); no PID, handles, buffers or objects.
+            if (req.in_size < 16) return kernel::kInvalidSize;
+            if (req.has_pid || !req.in_copy.empty() || !req.in_move.empty() || !req.in_services.empty() ||
+                !req.a.empty() || !req.b.empty() || !req.w.empty() || !req.x.empty() || !req.c.empty()) {
+                NXLOG_W("am", "EnsureSaveData takes only a UID: no PID, buffers, handles or input interfaces");
+                return kernel::kInvalidCombination;
+            }
+            const uint32_t rc = save_namespace_ensure(saves, req.arg<uint64_t>(0), req.arg<uint64_t>(8));
+            if (rc) return rc;
+            rsp.push<uint64_t>(0);   // nothing is missing: the save exists in the selected namespace
+            return 0;
 #endif
         });
         s.add_cmd(21, "GetDesiredLanguage", [](Request&, Response& rsp) -> uint32_t {
@@ -1805,8 +1819,8 @@ ServicePtr make_performance_functions() {
 #endif
 
 // IApplicationProxy: the interfaces of one application. Display, process-winding and debug functions are empty here.
-ServicePtr make_application_proxy() {
-    return make_iface("IApplicationProxy", [](Service& s) {
+ServicePtr make_application_proxy(std::shared_ptr<SaveNamespace> saves) {
+    return make_iface("IApplicationProxy", [saves](Service& s) {
         s.add_cmd(0, "GetCommonStateGetter", [](Request&, Response& rsp) -> uint32_t {
             rsp.push_object(make_common_state_getter());
             return 0;
@@ -1885,8 +1899,8 @@ ServicePtr make_application_proxy() {
             rsp.push_object(make_library_applet_creator());
             return 0;
         });
-        s.add_cmd(20, "GetApplicationFunctions", [](Request&, Response& rsp) -> uint32_t {
-            rsp.push_object(make_application_functions());
+        s.add_cmd(20, "GetApplicationFunctions", [saves](Request&, Response& rsp) -> uint32_t {
+            rsp.push_object(make_application_functions(saves));
             return 0;
         });
         s.add_cmd(1000, "GetDebugFunctions", [](Request&, Response& rsp) -> uint32_t {
@@ -1898,19 +1912,19 @@ ServicePtr make_application_proxy() {
 
 // appletOE: IApplicationProxyService, OpenApplicationProxy(pid, process copy). appletAE: IAllSystemAppletProxiesService, whose
 // OpenSystemApplicationProxy (350) answers the same proxy.
-ServicePtr make_applet_service(const char* name, bool is_system) {
-    return make_iface(name, [is_system](Service& s) {
+ServicePtr make_applet_service(const char* name, bool is_system, std::shared_ptr<SaveNamespace> saves = {}) {
+    return make_iface(name, [is_system, saves](Service& s) {
         const uint32_t open_cmd = is_system ? 350u : 0u;
         s.add_cmd(open_cmd, is_system ? "OpenSystemApplicationProxy" : "OpenApplicationProxy",
-                  [](Request& req, Response& rsp) -> uint32_t {
+                  [saves](Request& req, Response& rsp) -> uint32_t {
                       close_copies(req);   // the process handle is not kept
-                      rsp.push_object(make_application_proxy());
+                      rsp.push_object(make_application_proxy(saves));
                       return 0;
                   });
         if (!is_system)   // Switch 2 SDKs open the proxy with OpenApplicationProxy2 (10); same answer
-            s.add_cmd(10, "OpenApplicationProxy2", [](Request& req, Response& rsp) -> uint32_t {
+            s.add_cmd(10, "OpenApplicationProxy2", [saves](Request& req, Response& rsp) -> uint32_t {
                 close_copies(req);
-                rsp.push_object(make_application_proxy());
+                rsp.push_object(make_application_proxy(saves));
                 return 0;
             });
     });
@@ -1922,6 +1936,13 @@ void register_am() {
     add("appletOE", [] { return make_applet_service("appletOE", false); });
     add("appletAE", [] { return make_applet_service("appletAE", true); });
 }
+
+#ifndef _WIN32
+void register_am(std::shared_ptr<SaveNamespace> saves) {
+    add("appletOE", [saves] { return make_applet_service("appletOE", false, saves); });
+    add("appletAE", [saves] { return make_applet_service("appletAE", true, saves); });
+}
+#endif
 
 void am_reset() {
 #ifndef _WIN32
