@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -362,8 +363,10 @@ const uint8_t* guest_text(const char* text) {
     return p;
 }
 
-nxsvc::Args save_attr(uint8_t space, uint64_t program_id, uint64_t uid_hi, uint64_t uid_lo, uint8_t type) {
-    return nxsvc::Args().u8(space).pad(7).u64(program_id).u64(uid_hi).u64(uid_lo).u64(0).u8(type).u8(0).u16(0).pad(0x1C);
+nxsvc::Args save_attr(uint8_t space, uint64_t program_id, uint64_t uid_hi, uint64_t uid_lo, uint8_t type,
+                      uint64_t system_id = 0, uint8_t rank = 0, uint16_t index = 0) {
+    return nxsvc::Args().u8(space).pad(7).u64(program_id).u64(uid_hi).u64(uid_lo).u64(system_id).u8(type).u8(rank).u16(index)
+        .pad(0x1C);
 }
 
 bool unpublished_reply(const nxsvc::Reply& reply) {
@@ -483,8 +486,15 @@ NXTEST(save_namespace_ensure_mount_commit_and_explicit_reopen_persist_only_commi
     for (const auto& [args, result] : {
              std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo ^ 1, 1), 0x7D402u},
              std::pair{save_attr(1, 0x0100000000b5b000ull, user.user_uid_hi, user.user_uid_lo, 1), 0x7D402u},
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1, 0x8000000000000001ull), 0x7D402u},
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1, 0, 1), 0x7D402u},
+             std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1, 0, 0, 1), 0x7D402u},
              std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 3), 0x177202u},
+             std::pair{save_attr(0, 0, user.user_uid_hi, user.user_uid_lo, 1), 0x177202u},
+             std::pair{save_attr(3, 0, user.user_uid_hi, user.user_uid_lo, 1), 0x177202u},
+             std::pair{save_attr(100, 0, user.user_uid_hi, user.user_uid_lo, 1), 0x177202u},
              std::pair{save_attr(2, 0, user.user_uid_hi, user.user_uid_lo, 1), 0xFA202u},
+             std::pair{save_attr(4, 0, user.user_uid_hi, user.user_uid_lo, 1), 0xFA202u},
              std::pair{save_attr(1, 0, user.user_uid_hi, user.user_uid_lo, 1).with_pid(), 0x2EE202u}}) {
         const auto refused = fsp.call(51, args);
         CHECK_EQ(refused.result, result);
@@ -498,6 +508,26 @@ NXTEST(save_namespace_ensure_mount_commit_and_explicit_reopen_persist_only_commi
         CHECK_EQ(save_write(filesystem, "/staged", "uncommitted"), 0u);
         // A second mount shares the live save, as upstream's open volume does.
         auto shared = mount_account_save(fsp);
+        CHECK_EQ(save_read(shared, "/staged"), "uncommitted");
+        const auto ensure_live = [&] { return functions.call(20, nxsvc::Args().u64(user.user_uid_hi).u64(user.user_uid_lo)); };
+        CHECK(ensure_live().ok());   // live uncommitted changes are still a valid save
+        // A leftover pending bundle (what a failed publication can leave) fails Commit and is never success-shaped.
+        std::string pending = "account-";
+        for (const auto word : {user.user_uid_hi, user.user_uid_lo})
+            for (int i = 0; i < 8; ++i) {
+                char byte[3];
+                std::snprintf(byte, sizeof byte, "%02x", static_cast<unsigned>((word >> (8 * i)) & 0xFF));
+                pending += byte;
+            }
+        const auto leftover = std::filesystem::path(root) / (pending + ".pending");
+        { std::ofstream(leftover) << "partial"; }
+        std::filesystem::permissions(leftover, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+        CHECK_EQ(filesystem.call(10, nxsvc::Args().buf_x(guest_text("/"), 2)).result, 0x3E802u);
+        const auto unsafe = ensure_live();
+        CHECK_EQ(unsafe.result, 0x3E802u);
+        CHECK(unpublished_reply(unsafe));
+        std::filesystem::remove(leftover);
+        CHECK(ensure_live().ok());
         CHECK_EQ(save_read(shared, "/staged"), "uncommitted");
     }
     {   // The last close discarded the uncommitted file.

@@ -694,7 +694,16 @@ uint32_t save_namespace_ensure(const std::shared_ptr<SaveNamespace>& ns, uint64_
     }
     try {
         std::lock_guard guard(ns->mu);
-        if (!ns->live.expired()) return 0;
+        if (const auto live = std::static_pointer_cast<Store>(ns->live.lock())) {
+            // Live uncommitted changes are valid; a failed or indeterminate publication or unsafe disk state is not success.
+            std::lock_guard store_guard(live->mu);
+            if (live->poisoned) fail("an earlier commit is indeterminate");
+            live->inspect();
+            struct stat st{};
+            if (fstatat(live->root.n, live->format.bundle.c_str(), &st, AT_SYMLINK_NOFOLLOW) || !private_stat(st, false))
+                fail("the committed account save is missing or unsafe");
+            return 0;
+        }
         Store store(ns->root.n, ns->format(), nullptr);
         if (store.existed) return 0;
         // Creation is a durable empty commit; a failure leaves no bundle, so mounting still refuses.
@@ -710,16 +719,26 @@ uint32_t save_namespace_ensure(const std::shared_ptr<SaveNamespace>& ns, uint64_
 uint32_t save_namespace_mount(const std::shared_ptr<SaveNamespace>& ns, uint8_t space, const uint8_t* attr,
                               std::shared_ptr<ipc::Service>* out) {
     // SaveDataAttribute: program id, Uid, system save id, type, rank, index (upstream fs.cpp parse_attr).
-    if (space == 2 || space == 4) return rc::kPortSdCardNoDevice;
-    uint64_t program_id = 0, uid_hi = 0, uid_lo = 0;
+    if (space == 2 || space == 4) return rc::kPortSdCardNoDevice;   // upstream: no SD card
+    // Only the user-space account save is in the namespace; other spaces are not aliased to it (upstream's key ignores the space).
+    if (space != 1) {
+        NXLOG_W("fs.save", "OpenSaveDataFileSystem: save data space %u is unavailable", space);
+        return rc::kNotImplemented;
+    }
+    uint64_t program_id = 0, uid_hi = 0, uid_lo = 0, system_id = 0;
+    uint16_t index = 0;
     std::memcpy(&program_id, attr, 8);
     std::memcpy(&uid_hi, attr + 8, 8);
     std::memcpy(&uid_lo, attr + 16, 8);
+    std::memcpy(&system_id, attr + 24, 8);
+    std::memcpy(&index, attr + 34, 2);
     if (attr[32] != 1) {
         NXLOG_W("fs.save", "OpenSaveDataFileSystem: save data type %u is unavailable", attr[32]);
         return rc::kNotImplemented;
     }
-    if ((program_id && program_id != ns->program_id) || uid_hi != ns->uid_hi || uid_lo != ns->uid_lo) {
+    // The primary (rank 0), index 0 save with no system save id is the only one; upstream's key would alias the others to it.
+    if ((program_id && program_id != ns->program_id) || uid_hi != ns->uid_hi || uid_lo != ns->uid_lo || system_id || attr[33] ||
+        index) {
         NXLOG_I("fs.save", "OpenSaveDataFileSystem: no such save data");
         return rc::kTargetNotFound;
     }

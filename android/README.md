@@ -272,13 +272,22 @@ With a namespace, EnsureSaveData20 (16B UID, no PID/buffers/handles/objects)
 creates or checks the configured user's durable empty account bundle. It then
 returns upstream's required size `u64 0`; real I/O errors propagate. A null or
 other UID is InvalidArgument, a deviation from upstream, which creates a save
-for any UID. `fsp-srv`51 (initialized session, ≥0x48B, no descriptors) mounts
-only type1 (account) saves, for appid0 or the current program and the
-configured UID. Rank/index/system id are ignored, as in upstream's key.
-- The SDK mounts space1. As in upstream, the space id is not part of the key,
-  except that SD-card spaces2/4 return SdCardNoDevice.
+for any UID. While a save is mounted, Ensure succeeds only if the live store has
+no indeterminate commit, its root passes the same safety inspection as reopen
+(no leftover pending bundle or unknown entries) and the committed bundle is
+still present. Uncommitted live changes remain valid. `fsp-srv`51 (initialized
+session, ≥0x48B, no descriptors) mounts only the source-established selector:
+space1 (user), type1 (account), appid0 or the current program, the configured
+UID, system id0, rank0 (primary) and index0.
+- SD-card spaces2/4 return upstream's SdCardNoDevice. Every other space
+  (system, temporary, proper-system, safe-mode, unknown) is NotImplemented.
+  Upstream's key ignores the space, but the namespace does not alias other
+  spaces to the user save.
 - Other types return NotImplemented; upstream auto-creates device saves.
-- Other users or programs return TargetNotFound.
+- Other users or programs, or a nonzero system id, rank or index, return
+  TargetNotFound. Upstream's `account/<uid>` key ignores those three fields and
+  would alias them to the same save; the port treats them as distinct, absent
+  saves instead.
 - Mount never auto-creates, a deviation from upstream PC open-time creation that
   the observed Ensure→mount order makes unnecessary.
 Concurrent mounts share one live store, like upstream's weak volume. Writes
